@@ -1,12 +1,10 @@
 import type { Config } from "tailwindcss";
-import path from "node:path";
-
-const contentGlob = path
-  .join(__dirname, "src/**/*.{js,ts,jsx,tsx,mdx}")
-  .replace(/\\/g, "/");
 
 const config: Config = {
-  content: [contentGlob],
+  content: [
+    "./src/**/*.{js,ts,jsx,tsx,mdx}",
+    "./Frontend/src/**/*.{js,ts,jsx,tsx,mdx}",
+  ],
   theme: {
     extend: {
       fontFamily: {
