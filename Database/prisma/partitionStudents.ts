@@ -1,0 +1,75 @@
+import { PrismaClient } from "@prisma/client";
+
+const PARTITION_DEPARTMENTS = ["CSE", "ECE", "GEO", "AI", "MECH"];
+
+/**
+ * Converts the flat "Student" table into a native PostgreSQL LIST-partitioned table
+ * split by department (Student_CSE, Student_ECE, Student_GEO, Student_AI, Student_MECH, Student_OTHER).
+ * Idempotent: safe to run repeatedly.
+ */
+export async function ensurePartitionedStudentTable(
+  prisma: PrismaClient
+): Promise<void> {
+  const rows = await prisma.$queryRawUnsafe<Array<{ relkind: string }>>(`
+    SELECT c.relkind::text AS relkind
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relname = 'Student'
+    LIMIT 1;
+  `);
+
+  if (rows.length === 0) return;
+  if (rows[0].relkind === "p") {
+    return; // Already partitioned
+  }
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "Student_partitioned" (
+      "regNo" TEXT NOT NULL,
+      "name" TEXT NOT NULL,
+      "department" TEXT NOT NULL,
+      "batchYear" INTEGER NOT NULL,
+      CONSTRAINT "Student_partitioned_pkey" PRIMARY KEY ("regNo", "department")
+    ) PARTITION BY LIST ("department");
+  `);
+
+  for (const dept of PARTITION_DEPARTMENTS) {
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "Student_${dept}"
+      PARTITION OF "Student_partitioned"
+      FOR VALUES IN ('${dept}');
+    `);
+  }
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "Student_OTHER"
+    PARTITION OF "Student_partitioned"
+    DEFAULT;
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS "Student_partitioned_regNo_idx"
+    ON "Student_partitioned" ("regNo");
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    INSERT INTO "Student_partitioned" ("regNo", "name", "department", "batchYear")
+    SELECT "regNo", "name", "department", "batchYear" FROM "Student"
+    ON CONFLICT DO NOTHING;
+  `);
+
+  await prisma.$executeRawUnsafe(`DROP TABLE "Student";`);
+  await prisma.$executeRawUnsafe(
+    `ALTER TABLE "Student_partitioned" RENAME TO "Student";`
+  );
+  await prisma.$executeRawUnsafe(
+    `ALTER INDEX "Student_partitioned_pkey" RENAME TO "Student_pkey";`
+  );
+  await prisma.$executeRawUnsafe(
+    `ALTER INDEX "Student_partitioned_regNo_idx" RENAME TO "Student_regNo_idx";`
+  );
+
+  console.log(
+    "Converted Student table into PostgreSQL LIST partitions by department."
+  );
+}

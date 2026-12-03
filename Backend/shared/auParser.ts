@@ -1,0 +1,190 @@
+export const DEFAULT_DEPT_MAP: Record<string, string> = {
+  "104": "CSE",
+  "106": "ECE",
+  "135": "GEO",
+  "243": "AI",
+  "114": "MECH",
+};
+
+export interface ParsedRegNo {
+  regNo: string;
+  collegeCode: string;
+  batchYear: number;
+  deptCode: string;
+  department: string;
+  yearOfStudy: number;
+}
+
+function decodeBase64(b64: string): string {
+  let normalized = b64.trim().replace(/-/g, "+").replace(/_/g, "/");
+  while (normalized.length % 4 !== 0) {
+    normalized += "=";
+  }
+  if (typeof window !== "undefined" && typeof window.atob === "function") {
+    return window.atob(normalized);
+  }
+  return Buffer.from(normalized, "base64").toString("utf-8");
+}
+
+export function extractRegNoFromQR(qrText: string): {
+  valid: boolean;
+  regNo?: string;
+  error?: string;
+} {
+  try {
+    const trimmed = qrText.trim();
+    if (!trimmed) {
+      return { valid: false, error: "Not a valid Anna University ID QR" };
+    }
+
+    let url: URL;
+    try {
+      url = new URL(trimmed);
+    } catch {
+      return { valid: false, error: "Not a valid Anna University ID QR" };
+    }
+
+    const isAuHost =
+      url.hostname.toLowerCase().includes("auegov.ac.in") &&
+      url.pathname.toLowerCase().includes("qrstudentidcard");
+
+    if (!isAuHost) {
+      return { valid: false, error: "Not a valid Anna University ID QR" };
+    }
+
+    const qrParam = url.searchParams.get("QR") || url.searchParams.get("qr");
+    if (!qrParam) {
+      return { valid: false, error: "Not a valid Anna University ID QR" };
+    }
+
+    const decoded = decodeBase64(qrParam).trim();
+    if (!/^\d{12}$/.test(decoded)) {
+      return { valid: false, error: "Not a valid Anna University ID QR" };
+    }
+
+    return { valid: true, regNo: decoded };
+  } catch {
+    return { valid: false, error: "Not a valid Anna University ID QR" };
+  }
+}
+
+export function getISTParts(date: Date = new Date()): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  dateKey: string;
+  timeFormatted: string;
+} {
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+
+  const parts = formatter.formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== "literal") map[p.type] = p.value;
+  }
+
+  const year = parseInt(map.year, 10);
+  const month = parseInt(map.month, 10);
+  const day = parseInt(map.day, 10);
+  const hour = parseInt(map.hour, 10) % 24;
+  const minute = parseInt(map.minute, 10);
+  const second = parseInt(map.second, 10);
+  const dateKey = `${map.year}-${map.month}-${map.day}`;
+
+  const timeFormatted = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(date);
+
+  return { year, month, day, hour, minute, second, dateKey, timeFormatted };
+}
+
+export function calculateYearOfStudy(
+  batchYear: number,
+  referenceDate: Date = new Date()
+): number {
+  const { year, month } = getISTParts(referenceDate);
+  const academicYearStart = month >= 6 ? year : year - 1;
+  const rawYear = academicYearStart - batchYear + 1;
+  return Math.max(1, Math.min(4, rawYear));
+}
+
+export function parseRegisterNumber(
+  regNo: string,
+  deptMap: Record<string, string> = DEFAULT_DEPT_MAP,
+  referenceDate: Date = new Date()
+): ParsedRegNo | null {
+  const cleaned = regNo.trim();
+  if (!/^\d{12}$/.test(cleaned)) {
+    return null;
+  }
+
+  const collegeCode = cleaned.slice(0, 4);
+  const yy = parseInt(cleaned.slice(4, 6), 10);
+  const batchYear = 2000 + yy;
+  const deptCode = cleaned.slice(6, 9);
+  const department = deptMap[deptCode] || `DEPT-${deptCode}`;
+  const yearOfStudy = calculateYearOfStudy(batchYear, referenceDate);
+
+  return {
+    regNo: cleaned,
+    collegeCode,
+    batchYear,
+    deptCode,
+    department,
+    yearOfStudy,
+  };
+}
+
+export function calculateMinutesLate(
+  scanDate: Date,
+  cutoffTime: string = "09:00"
+): number {
+  const { hour, minute } = getISTParts(scanDate);
+  const [cutoffHStr, cutoffMStr] = cutoffTime.split(":");
+  const cutoffH = parseInt(cutoffHStr || "9", 10);
+  const cutoffM = parseInt(cutoffMStr || "0", 10);
+
+  return Math.max(0, hour * 60 + minute - (cutoffH * 60 + cutoffM));
+}
+
+export function formatYearLabel(year: number): string {
+  switch (year) {
+    case 1:
+      return "1st Yr";
+    case 2:
+      return "2nd Yr";
+    case 3:
+      return "3rd Yr";
+    case 4:
+      return "4th Yr";
+    default:
+      return `${year}th Yr`;
+  }
+}
+
+export function formatCutoffDisplay(cutoffTime: string): string {
+  const [hStr, mStr] = cutoffTime.split(":");
+  const h = parseInt(hStr || "9", 10);
+  const m = parseInt(mStr || "0", 10);
+  const period = h >= 12 ? "PM" : "AM";
+  const displayH = h % 12 === 0 ? 12 : h % 12;
+  return `${String(displayH).padStart(2, "0")}:${String(m).padStart(
+    2,
+    "0"
+  )} ${period}`;
+}

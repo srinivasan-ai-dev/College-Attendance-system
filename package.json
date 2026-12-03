@@ -1,0 +1,45 @@
+{
+  "name": "gatepass-au",
+  "version": "0.2.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev Frontend --turbopack",
+    "dev:all": "node Backend/dev-runner.mjs",
+    "service:auth": "tsx Backend/services/auth-server.ts",
+    "service:scanner": "tsx Backend/services/scanner-server.ts",
+    "service:analytics": "tsx Backend/services/analytics-server.ts",
+    "service:admin": "tsx Backend/services/admin-server.ts",
+    "build": "prisma generate --schema=Database/prisma/schema.prisma && next build Frontend",
+    "start": "next start Frontend",
+    "lint": "next lint Frontend",
+    "db:push": "prisma db push --schema=Database/prisma/schema.prisma",
+    "db:seed": "tsx Database/prisma/seed.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.5.0",
+    "bcryptjs": "^2.4.3",
+    "html5-qrcode": "^2.3.8",
+    "idb-keyval": "^6.2.1",
+    "jose": "^5.9.6",
+    "lucide-react": "^0.475.0",
+    "next": "^15.3.0",
+    "papaparse": "^5.5.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "^22.13.10",
+    "@types/papaparse": "^5.3.15",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "autoprefixer": "^10.4.21",
+    "eslint": "^9.22.0",
+    "eslint-config-next": "^15.3.0",
+    "postcss": "^8.5.3",
+    "prisma": "^6.5.0",
+    "tailwindcss": "^3.4.17",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

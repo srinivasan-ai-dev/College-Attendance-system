@@ -1,0 +1,108 @@
+import { Role } from "@prisma/client";
+import { createMicroservice } from "../shared/httpServer";
+import { adminService, StudentImportInput } from "./admin.service";
+
+const PORT = Number(process.env.ADMIN_SERVICE_PORT || 4004);
+const app = createMicroservice("admin-service", PORT);
+
+app.route("POST", "/students", ["SUPER_ADMIN"], async ({ body, user }) => {
+  const students = Array.isArray(body.students)
+    ? (body.students as StudentImportInput[])
+    : [];
+  return {
+    status: 200,
+    data: await adminService.bulkImportStudents(students, user!.username),
+  };
+});
+
+app.route(
+  "POST",
+  "/students/resolve",
+  ["SUPER_ADMIN"],
+  async ({ body, user }) => ({
+    status: 200,
+    data: await adminService.resolveUnregisteredStudent(user!.username, {
+      regNo: typeof body.regNo === "string" ? body.regNo : "",
+      name: typeof body.name === "string" ? body.name : "",
+      department:
+        typeof body.department === "string" ? body.department : undefined,
+    }),
+  })
+);
+
+app.route(
+  "POST",
+  "/students/archive-batch",
+  ["SUPER_ADMIN"],
+  async ({ body, user }) => ({
+    status: 200,
+    data: await adminService.archiveGraduatedBatch(
+      user!.username,
+      Number(body.batchYear)
+    ),
+  })
+);
+
+app.route("GET", "/users", ["SUPER_ADMIN"], async () => ({
+  status: 200,
+  data: { users: await adminService.listUsers() },
+}));
+
+app.route("POST", "/users", ["SUPER_ADMIN"], async ({ body, user }) => ({
+  status: 201,
+  data: {
+    user: await adminService.createUser(user!.username, {
+      username: typeof body.username === "string" ? body.username : "",
+      password: typeof body.password === "string" ? body.password : "",
+      role: body.role as Role,
+      department:
+        typeof body.department === "string" ? body.department : null,
+    }),
+  },
+}));
+
+app.route("PATCH", "/users", ["SUPER_ADMIN"], async ({ body, user }) => {
+  await adminService.resetUserPassword(
+    user!.username,
+    typeof body.id === "string" ? body.id : "",
+    typeof body.password === "string" ? body.password : ""
+  );
+  return { status: 200, data: { ok: true } };
+});
+
+app.route("DELETE", "/users", ["SUPER_ADMIN"], async ({ query, user }) => {
+  await adminService.deleteUser(
+    user!.username,
+    query.get("id") || "",
+    user!.userId
+  );
+  return { status: 200, data: { ok: true } };
+});
+
+app.route("PUT", "/settings", ["SUPER_ADMIN"], async ({ body, user }) => ({
+  status: 200,
+  data: {
+    config: await adminService.updateSettings(user!.username, {
+      collegeName:
+        typeof body.collegeName === "string" ? body.collegeName : undefined,
+      cutoffTime:
+        typeof body.cutoffTime === "string" ? body.cutoffTime : undefined,
+      deptMapJson:
+        body.deptMapJson && typeof body.deptMapJson === "object"
+          ? (body.deptMapJson as Record<string, string>)
+          : undefined,
+    }),
+  },
+}));
+
+app.route("DELETE", "/settings", ["SUPER_ADMIN"], async ({ user }) => ({
+  status: 200,
+  data: await adminService.purgeOldRecords(user!.username),
+}));
+
+app.route("GET", "/audit-logs", ["SUPER_ADMIN"], async () => ({
+  status: 200,
+  data: { logs: await adminService.listAuditLogs(25) },
+}));
+
+app.start(PORT);

@@ -1,0 +1,44 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    background-color: #fafafa;
+    color: #09090b;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+@layer components {
+  .bw-card {
+    @apply rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all duration-150 ease-out;
+  }
+
+  .bw-input {
+    @apply rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#09090B] placeholder:text-[#71717A]/60 transition-all duration-150 ease-out focus:border-[#09090B] focus:bg-[#FFFFFF] focus:outline-none focus:ring-2 focus:ring-[#09090B]/10;
+  }
+
+  .btn-black {
+    @apply rounded-lg bg-[#09090B] font-medium text-[#FFFFFF] shadow-sm transition-all duration-150 ease-out hover:bg-[#18181B] active:scale-[0.99] disabled:opacity-50;
+  }
+
+  .btn-white {
+    @apply rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] font-medium text-[#09090B] transition-all duration-150 ease-out hover:bg-[#FAFAFA] hover:border-[#D4D4D8] active:scale-[0.99] disabled:opacity-50;
+  }
+}
+
+#qr-reader-viewport video {
+  width: 100% !important;
+  height: auto !important;
+  max-height: 360px;
+  object-fit: cover;
+  border-radius: 0.5rem;
+}
+
+#qr-reader-viewport img {
+  display: none !important;
+}

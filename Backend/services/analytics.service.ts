@@ -1,0 +1,215 @@
+import { prisma } from "../../Database/client";
+import { getISTParts } from "../shared/auParser";
+import type { AuthUser } from "../shared/authMiddleware";
+import { ServiceError } from "../shared/httpServer";
+
+export interface ReportFilters {
+  range: string;
+  year: string;
+  department?: string;
+  search: string;
+  sort: string;
+  unregisteredOnly?: boolean;
+}
+
+function getStartDateKey(range: string): string {
+  const now = new Date();
+  if (range === "7d") {
+    return getISTParts(new Date(now.getTime() - 6 * 86400000)).dateKey;
+  }
+  if (range === "30d") {
+    return getISTParts(new Date(now.getTime() - 29 * 86400000)).dateKey;
+  }
+  return getISTParts(now).dateKey;
+}
+
+export const analyticsService = {
+  async getAttendanceReport(user: AuthUser, filters: ReportFilters) {
+    const startDateKey = getStartDateKey(filters.range);
+    const todayDateKey = getISTParts().dateKey;
+
+    const where: {
+      dateKey: { gte: string } | string;
+      department?: string;
+      yearOfStudy?: number;
+      studentName?: string;
+    } = {
+      dateKey: filters.range === "today" ? todayDateKey : { gte: startDateKey },
+    };
+
+    if (user.role === "STAFF") {
+      if (!user.department) {
+        throw new ServiceError("Staff department not configured", 403);
+      }
+      where.department = user.department;
+    } else if (user.role === "DEAN" || user.role === "SUPER_ADMIN") {
+      if (filters.department && filters.department !== "all") {
+        where.department = filters.department;
+      }
+    } else if (user.role === "SECURITY") {
+      where.dateKey = todayDateKey;
+    }
+
+    if (filters.year !== "all") {
+      const parsedYear = parseInt(filters.year, 10);
+      if (!Number.isNaN(parsedYear)) {
+        where.yearOfStudy = parsedYear;
+      }
+    }
+
+    if (filters.unregisteredOnly) {
+      where.studentName = "UNREGISTERED";
+    }
+
+    const [rawEntries, allDeptEntries] = await Promise.all([
+      prisma.lateEntry.findMany({
+        where,
+        orderBy: { timestamp: "desc" },
+      }),
+      user.role === "DEAN" || user.role === "SUPER_ADMIN"
+        ? prisma.lateEntry.findMany({
+            where: {
+              dateKey:
+                filters.range === "today"
+                  ? todayDateKey
+                  : { gte: startDateKey },
+              ...(where.yearOfStudy ? { yearOfStudy: where.yearOfStudy } : {}),
+            },
+            select: { department: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const repeatCounts = new Map<string, number>();
+    for (const entry of rawEntries) {
+      repeatCounts.set(entry.regNo, (repeatCounts.get(entry.regNo) || 0) + 1);
+    }
+
+    let enriched = rawEntries.map((e) => ({
+      ...e,
+      timestamp: e.timestamp.toISOString(),
+      repeatCount: repeatCounts.get(e.regNo) || 1,
+    }));
+
+    const search = filters.search.trim().toLowerCase();
+    if (search) {
+      enriched = enriched.filter(
+        (e) =>
+          e.studentName.toLowerCase().includes(search) ||
+          e.regNo.toLowerCase().includes(search)
+      );
+    }
+
+    if (filters.sort === "repeats") {
+      enriched.sort(
+        (a, b) =>
+          b.repeatCount - a.repeatCount ||
+          new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+      );
+    }
+
+    const totalEntries = enriched.length;
+    const repeatOffenderSet = new Set(
+      enriched.filter((e) => e.repeatCount >= 3).map((e) => e.regNo)
+    );
+    const avgMinutesLate =
+      totalEntries > 0
+        ? Math.round(
+            enriched.reduce((sum, e) => sum + e.minutesLate, 0) / totalEntries
+          )
+        : 0;
+
+    const deptCounts: Record<string, number> = {};
+    for (const item of allDeptEntries) {
+      deptCounts[item.department] = (deptCounts[item.department] || 0) + 1;
+    }
+
+    return {
+      entries: enriched,
+      kpis: {
+        totalEntries,
+        repeatOffenders: repeatOffenderSet.size,
+        avgMinutesLate,
+      },
+      deptCounts,
+    };
+  },
+
+  /**
+   * Only DEAN and SUPER_ADMIN can edit LateEntry records.
+   */
+  async updateEntry(
+    actor: AuthUser,
+    input: {
+      id: string;
+      studentName?: string;
+      department?: string;
+      yearOfStudy?: number;
+      minutesLate?: number;
+    }
+  ) {
+    if (!input.id) throw new ServiceError("Entry id is required", 400);
+
+    const data: {
+      studentName?: string;
+      department?: string;
+      yearOfStudy?: number;
+      minutesLate?: number;
+    } = {};
+
+    if (typeof input.studentName === "string" && input.studentName.trim()) {
+      data.studentName = input.studentName.trim().toUpperCase();
+    }
+    if (typeof input.department === "string" && input.department.trim()) {
+      data.department = input.department.trim().toUpperCase();
+    }
+    if (typeof input.yearOfStudy === "number" && input.yearOfStudy >= 1 && input.yearOfStudy <= 4) {
+      data.yearOfStudy = input.yearOfStudy;
+    }
+    if (typeof input.minutesLate === "number" && input.minutesLate >= 0) {
+      data.minutesLate = Math.round(input.minutesLate);
+    }
+
+    const updated = await prisma.lateEntry.update({
+      where: { id: input.id },
+      data,
+    });
+
+    await prisma.auditLog
+      .create({
+        data: {
+          actorUsername: actor.username,
+          action: "EDIT_LATE_ENTRY",
+          targetType: "LateEntry",
+          targetId: updated.id,
+          details: JSON.parse(JSON.stringify(data)),
+        },
+      })
+      .catch(() => {});
+
+    return { ...updated, timestamp: updated.timestamp.toISOString() };
+  },
+
+  /**
+   * Only DEAN and SUPER_ADMIN can delete LateEntry records.
+   */
+  async deleteEntry(actor: AuthUser, id: string) {
+    if (!id) throw new ServiceError("Entry id is required", 400);
+
+    const deleted = await prisma.lateEntry.delete({ where: { id } });
+
+    await prisma.auditLog
+      .create({
+        data: {
+          actorUsername: actor.username,
+          action: "DELETE_LATE_ENTRY",
+          targetType: "LateEntry",
+          targetId: id,
+          details: { regNo: deleted.regNo, dateKey: deleted.dateKey },
+        },
+      })
+      .catch(() => {});
+
+    return { ok: true };
+  },
+};

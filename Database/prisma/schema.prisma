@@ -1,0 +1,91 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
+}
+
+enum Role {
+  SECURITY
+  STAFF
+  DEAN
+  SUPER_ADMIN
+}
+
+model User {
+  id           String   @id @default(uuid())
+  username     String   @unique
+  passwordHash String
+  role         Role
+  department   String?
+  createdAt    DateTime @default(now())
+}
+
+model Department {
+  code      String   @id
+  name      String   @unique
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
+model Student {
+  regNo      String
+  name       String
+  department String
+  batchYear  Int
+
+  @@id([regNo, department])
+  @@index([regNo])
+}
+
+model GraduatedStudent {
+  regNo       String   @id
+  name        String
+  department  String
+  batchYear   Int
+  graduatedAt DateTime @default(now())
+
+  @@index([department])
+  @@index([batchYear])
+}
+
+model LateEntry {
+  id          String   @id @default(uuid())
+  regNo       String
+  studentName String
+  department  String
+  yearOfStudy Int
+  timestamp   DateTime
+  dateKey     String
+  minutesLate Int
+  recordedBy  String
+
+  @@unique([regNo, dateKey])
+  @@index([regNo])
+  @@index([department])
+  @@index([timestamp])
+  @@index([dateKey])
+}
+
+model SystemConfig {
+  id          Int    @id @default(1)
+  collegeName String @default("Anna University Regional Campus")
+  cutoffTime  String @default("09:00")
+  deptMapJson Json
+}
+
+model AuditLog {
+  id            String   @id @default(uuid())
+  actorUsername String
+  action        String
+  targetType    String
+  targetId      String?
+  details       Json?
+  createdAt     DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([actorUsername])
+}
