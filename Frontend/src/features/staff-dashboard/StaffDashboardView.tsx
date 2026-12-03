@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Download, Search, Users, AlertCircle, Clock } from "lucide-react";
+import { Download, Search, Users, AlertCircle, Clock, X } from "lucide-react";
 import { formatYearLabel, getISTParts } from "@backend/shared/auParser";
-import { downloadCsv } from "@/lib/csvExport";
+import { downloadCsv, excelText } from "@/lib/csvExport";
 
 export interface ReportEntry {
   id: string;
@@ -73,16 +73,20 @@ export function StaffDashboardView({
   const handleExportCsv = () => {
     const todayKey = getISTParts().dateKey;
     const headers = [
-      "Date & Time (IST)",
+      "Date",
+      "Time (IST)",
       "Register No",
       "Student Name",
+      "Department",
       "Year",
       "Minutes Late",
     ];
     const rows = entries.map((e) => [
-      `${e.dateKey} ${getISTParts(new Date(e.timestamp)).timeFormatted}`,
-      e.regNo,
+      excelText(e.dateKey),
+      getISTParts(new Date(e.timestamp)).timeFormatted,
+      excelText(e.regNo),
       e.studentName,
+      e.department,
       formatYearLabel(e.yearOfStudy),
       e.minutesLate,
     ]);
@@ -97,7 +101,7 @@ export function StaffDashboardView({
             {selectedDept} Department — Late Comers
           </h1>
           <p className="mt-0.5 text-xs text-[#71717A]">
-            Staff portal — {selectedDept} department attendance overview
+            Department-scoped late attendance overview &amp; reports
           </p>
         </div>
 
@@ -131,50 +135,56 @@ export function StaffDashboardView({
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="bw-card p-4">
-          <div className="flex items-center justify-between">
+        <div className="bw-card p-4 flex items-center justify-between">
+          <div>
             <span className="text-xs font-medium text-[#71717A]">
               Total Late Entries
             </span>
-            <Users className="h-4 w-4 text-[#71717A]" />
+            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
+              {kpis.totalEntries}
+            </p>
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#09090B]">
-            {kpis.totalEntries}
-          </p>
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+            <Users className="h-4 w-4" />
+          </div>
         </div>
 
-        <div className="bw-card p-4">
-          <div className="flex items-center justify-between">
+        <div className="bw-card p-4 flex items-center justify-between">
+          <div>
             <span className="text-xs font-medium text-[#71717A]">
               Repeat Offenders (≥ 3x)
             </span>
-            <AlertCircle className="h-4 w-4 text-[#71717A]" />
+            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
+              {kpis.repeatOffenders}
+            </p>
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#09090B]">
-            {kpis.repeatOffenders}
-          </p>
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+            <AlertCircle className="h-4 w-4" />
+          </div>
         </div>
 
-        <div className="bw-card p-4">
-          <div className="flex items-center justify-between">
+        <div className="bw-card p-4 flex items-center justify-between">
+          <div>
             <span className="text-xs font-medium text-[#71717A]">
               Average Minutes Late
             </span>
-            <Clock className="h-4 w-4 text-[#71717A]" />
+            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
+              {kpis.avgMinutesLate}{" "}
+              <span className="text-xs font-sans font-normal text-[#71717A]">
+                mins
+              </span>
+            </p>
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#09090B]">
-            {kpis.avgMinutesLate}{" "}
-            <span className="text-xs font-sans font-normal text-[#71717A]">
-              mins
-            </span>
-          </p>
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+            <Clock className="h-4 w-4" />
+          </div>
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="bw-card flex flex-col gap-3 p-3.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-0.5">
+      {/* Standard Filter Toolbar */}
+      <div className="bw-card flex flex-col gap-3 p-3.5 md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-1">
             {(
               [
                 ["today", "Today"],
@@ -188,7 +198,7 @@ export function StaffDashboardView({
                 onClick={() => setRange(key)}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
                   range === key
-                    ? "bg-[#09090B] text-white"
+                    ? "bg-[#09090B] text-white shadow-sm"
                     : "text-[#71717A] hover:text-[#09090B]"
                 }`}
               >
@@ -197,41 +207,39 @@ export function StaffDashboardView({
             ))}
           </div>
 
-          <div className="inline-flex flex-wrap rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-0.5">
-            {(
-              [
-                ["all", "All Years"],
-                ["1", "1st Yr"],
-                ["2", "2nd Yr"],
-                ["3", "3rd Yr"],
-                ["4", "4th Yr"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setYear(key)}
-                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-all ${
-                  year === key
-                    ? "bg-[#09090B] text-white"
-                    : "text-[#71717A] hover:text-[#09090B]"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <select
+            value={year}
+            onChange={(e) => setYear(e.target.value as YearFilter)}
+            aria-label="Filter by academic year"
+            className="bw-input h-9 px-3 text-xs font-medium"
+          >
+            <option value="all">All Years</option>
+            <option value="1">1st Year</option>
+            <option value="2">2nd Year</option>
+            <option value="3">3rd Year</option>
+            <option value="4">4th Year</option>
+          </select>
         </div>
 
-        <div className="relative w-full lg:w-72">
+        <div className="relative w-full md:w-72">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#71717A]" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search name or register no..."
-            className="bw-input h-9 w-full pl-8 pr-3 text-xs"
+            className="bw-input h-9 w-full pl-8 pr-8 text-xs"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#71717A] hover:text-[#09090B]"
+              aria-label="Clear search"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 

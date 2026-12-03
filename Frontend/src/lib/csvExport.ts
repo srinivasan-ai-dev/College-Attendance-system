@@ -1,6 +1,17 @@
+/**
+ * Wraps long numeric IDs (like 12-digit register numbers) or ISO dates
+ * so Microsoft Excel displays them verbatim instead of 9.5E+11 or ########.
+ */
+export function excelText(value: string | number): string {
+  return `="${String(value).replace(/"/g, '""')}"`;
+}
+
 function escapeCsvCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
   const str = String(value);
+  if (str.startsWith('="') && str.endsWith('"')) {
+    return str;
+  }
   if (
     str.includes(",") ||
     str.includes('"') ||
@@ -22,7 +33,9 @@ export function downloadCsv(
     ...rows.map((row) => row.map(escapeCsvCell).join(",")),
   ];
 
-  const blob = new Blob([csvLines.join("\r\n")], {
+  // UTF-8 BOM ensures Excel opens accented/special characters cleanly
+  const bom = "\uFEFF";
+  const blob = new Blob([bom + csvLines.join("\r\n")], {
     type: "text/csv;charset=utf-8;",
   });
   const url = URL.createObjectURL(blob);

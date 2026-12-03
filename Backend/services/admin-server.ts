@@ -1,6 +1,10 @@
 import { Role } from "@prisma/client";
 import { createMicroservice } from "../shared/httpServer";
-import { adminService, StudentImportInput } from "./admin.service";
+import {
+  adminService,
+  DbTableName,
+  StudentImportInput,
+} from "./admin.service";
 
 const PORT = Number(process.env.ADMIN_SERVICE_PORT || 4004);
 const app = createMicroservice("admin-service", PORT);
@@ -30,6 +34,11 @@ app.route(
   })
 );
 
+app.route("GET", "/students/batches", ["SUPER_ADMIN"], async () => ({
+  status: 200,
+  data: await adminService.getBatchSummaries(),
+}));
+
 app.route(
   "POST",
   "/students/archive-batch",
@@ -37,6 +46,19 @@ app.route(
   async ({ body, user }) => ({
     status: 200,
     data: await adminService.archiveGraduatedBatch(
+      user!.username,
+      Number(body.batchYear)
+    ),
+  })
+);
+
+app.route(
+  "POST",
+  "/students/restore-batch",
+  ["SUPER_ADMIN"],
+  async ({ body, user }) => ({
+    status: 200,
+    data: await adminService.restoreGraduatedBatch(
       user!.username,
       Number(body.batchYear)
     ),
@@ -102,7 +124,40 @@ app.route("DELETE", "/settings", ["SUPER_ADMIN"], async ({ user }) => ({
 
 app.route("GET", "/audit-logs", ["SUPER_ADMIN"], async () => ({
   status: 200,
-  data: { logs: await adminService.listAuditLogs(25) },
+  data: { logs: await adminService.listAuditLogs(30) },
+}));
+
+app.route("GET", "/db", ["SUPER_ADMIN"], async ({ query }) => ({
+  status: 200,
+  data: await adminService.queryDatabase({
+    table: (query.get("table") || "Student") as DbTableName,
+    department: query.get("department") || undefined,
+    batchYear: query.get("batchYear") || undefined,
+    dateKey: query.get("dateKey") || undefined,
+    role: query.get("role") || undefined,
+    search: query.get("search") || undefined,
+  }),
+}));
+
+app.route("PATCH", "/db", ["SUPER_ADMIN"], async ({ body, user }) => ({
+  status: 200,
+  data: {
+    row: await adminService.updateDbRecord(
+      user!.username,
+      body.table as DbTableName,
+      (body.payload || {}) as Record<string, unknown>
+    ),
+  },
+}));
+
+app.route("DELETE", "/db", ["SUPER_ADMIN"], async ({ body, user }) => ({
+  status: 200,
+  data: await adminService.deleteDbRecord(
+    user!.username,
+    user!.userId,
+    body.table as DbTableName,
+    (body.key || {}) as Record<string, string>
+  ),
 }));
 
 app.start(PORT);

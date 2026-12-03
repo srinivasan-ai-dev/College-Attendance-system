@@ -24,7 +24,7 @@ import {
   getISTParts,
   parseRegisterNumber,
 } from "@backend/shared/auParser";
-import { downloadCsv } from "@/lib/csvExport";
+import { downloadCsv, excelText } from "@/lib/csvExport";
 
 export interface CachedStudent {
   regNo: string;
@@ -591,9 +591,9 @@ export function ScannerView({
       "Minutes Late",
     ];
     const rows = entries.map((e) => [
-      e.dateKey,
+      excelText(e.dateKey),
       getISTParts(new Date(e.timestamp)).timeFormatted,
-      e.regNo,
+      excelText(e.regNo),
       e.studentName,
       e.department,
       formatYearLabel(e.yearOfStudy),

@@ -6,6 +6,7 @@ import {
   Upload,
   Users,
   Settings,
+  Database,
   Trash2,
   KeyRound,
   Plus,
@@ -14,6 +15,10 @@ import {
   X,
   ClipboardPaste,
   Archive,
+  RotateCcw,
+  Pencil,
+  Check,
+  Search,
 } from "lucide-react";
 import {
   DEFAULT_DEPT_MAP,
@@ -21,6 +26,7 @@ import {
 } from "@backend/shared/auParser";
 import type { UserRole } from "@backend/shared/authMiddleware";
 import { PasswordInput } from "@/features/shared/PasswordInput";
+import { ConfirmModal } from "@/features/shared/ConfirmModal";
 
 interface UserRow {
   id: string;
@@ -48,8 +54,23 @@ interface AuditLogRow {
   action: string;
   targetType: string;
   targetId: string | null;
+  details: { summary?: string } | null;
   createdAt: string;
 }
+
+interface BatchCount {
+  batchYear: number;
+  count: number;
+}
+
+type DbTableName =
+  | "Student"
+  | "GraduatedStudent"
+  | "LateEntry"
+  | "User"
+  | "Department"
+  | "SystemConfig"
+  | "AuditLog";
 
 interface AdminPanelViewProps {
   initialCollegeName: string;
@@ -58,7 +79,7 @@ interface AdminPanelViewProps {
   currentUsername: string;
 }
 
-type AdminTab = "students" | "users" | "settings";
+type AdminTab = "students" | "users" | "database" | "settings";
 
 export function AdminPanelView({
   initialCollegeName,
@@ -72,11 +93,20 @@ export function AdminPanelView({
     text: string;
   } | null>(null);
 
+  // Global confirmation modal for ALL sensitive actions
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    destructive?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
   // Tab 1: Bulk Student Upload & Excel Paste
   const [excelPasteText, setExcelPasteText] = useState("");
   const [parsedRows, setParsedRows] = useState<ParsedStudentRow[]>([]);
   const [dragActive, setDragActive] = useState(false);
-  const [importing, setImporting] = useState(false);
   const [studentCount, setStudentCount] = useState<number | null>(null);
 
   // Tab 2: Users
@@ -85,11 +115,23 @@ export function AdminPanelView({
   const [newPassword, setNewPassword] = useState("");
   const [newRole, setNewRole] = useState<UserRole>("SECURITY");
   const [newDept, setNewDept] = useState("CSE");
-  const [creatingUser, setCreatingUser] = useState(false);
   const [resetUserId, setResetUserId] = useState<string | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState("");
 
-  // Tab 3: Professional Settings, Department Mapping & Archive
+  // Tab 3: Database Explorer (Filter-Only)
+  const [dbTable, setDbTable] = useState<DbTableName>("Student");
+  const [dbDept, setDbDept] = useState("ALL");
+  const [dbBatch, setDbBatch] = useState("");
+  const [dbDateKey, setDbDateKey] = useState("");
+  const [dbRole, setDbRole] = useState("ALL");
+  const [dbSearch, setDbSearch] = useState("");
+  const [dbRows, setDbRows] = useState<Array<Record<string, unknown>>>([]);
+  const [dbLoading, setDbLoading] = useState(false);
+  const [dbError, setDbError] = useState("");
+  const [dbEditIndex, setDbEditIndex] = useState<number | null>(null);
+  const [dbEditDraft, setDbEditDraft] = useState<Record<string, string>>({});
+
+  // Tab 4: Settings, Passed-out Batches & Audit Log
   const [collegeName, setCollegeName] = useState(initialCollegeName);
   const [cutoffTime, setCutoffTime] = useState(initialCutoffTime);
   const [deptRows, setDeptRows] = useState<DeptMappingRow[]>(() =>
@@ -100,12 +142,8 @@ export function AdminPanelView({
   );
   const [newCodeInput, setNewCodeInput] = useState("");
   const [newDeptNameInput, setNewDeptNameInput] = useState("");
-  const [savingSettings, setSavingSettings] = useState(false);
-
-  const [archiveBatchYear, setArchiveBatchYear] = useState("2022");
-  const [archivingBatch, setArchivingBatch] = useState(false);
-  const [purgeModalOpen, setPurgeModalOpen] = useState(false);
-  const [purging, setPurging] = useState(false);
+  const [activeBatches, setActiveBatches] = useState<BatchCount[]>([]);
+  const [graduatedBatches, setGraduatedBatches] = useState<BatchCount[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
 
   const activeDeptMap: Record<string, string> = {};
@@ -123,10 +161,11 @@ export function AdminPanelView({
 
   const loadPanelData = useCallback(async () => {
     try {
-      const [usersRes, cacheRes, logsRes] = await Promise.all([
+      const [usersRes, cacheRes, logsRes, batchesRes] = await Promise.all([
         fetch("/api/admin/users"),
         fetch("/api/students/cache"),
         fetch("/api/admin/audit-logs"),
+        fetch("/api/admin/students/batches"),
       ]);
       if (usersRes.ok) {
         const data = await usersRes.json();
@@ -140,6 +179,11 @@ export function AdminPanelView({
         const logsData = await logsRes.json();
         setAuditLogs(logsData.logs || []);
       }
+      if (batchesRes.ok) {
+        const batchData = await batchesRes.json();
+        setActiveBatches(batchData.activeBatches || []);
+        setGraduatedBatches(batchData.graduatedBatches || []);
+      }
     } catch {
       // Ignore
     }
@@ -149,7 +193,7 @@ export function AdminPanelView({
     loadPanelData();
   }, [loadPanelData]);
 
-  // Tab 1: Parse Excel 2-column paste (Name, Reg No)
+  // Tab 1: Excel Paste & CSV
   const handleParseExcelPaste = () => {
     const lines = excelPasteText
       .split(/\r?\n/)
@@ -157,7 +201,6 @@ export function AdminPanelView({
       .filter(Boolean);
 
     const mapped: ParsedStudentRow[] = [];
-
     for (const line of lines) {
       let colA = "";
       let colB = "";
@@ -180,7 +223,6 @@ export function AdminPanelView({
 
       let regNo = "";
       let name = "";
-
       if (/^\d{12}$/.test(colA)) {
         regNo = colA;
         name = colB;
@@ -194,7 +236,6 @@ export function AdminPanelView({
       if (!name) continue;
       const parsed = parseRegisterNumber(regNo, activeDeptMap);
       if (!parsed) continue;
-
       mapped.push({
         regNo,
         name: name.toUpperCase(),
@@ -218,7 +259,6 @@ export function AdminPanelView({
     );
   };
 
-  // Tab 1: CSV drag-and-drop (reg_no,name)
   const handleCsvFile = (file: File) => {
     Papa.parse<Record<string, string>>(file, {
       header: true,
@@ -245,7 +285,6 @@ export function AdminPanelView({
             batchYear: parsed.batchYear,
           });
         }
-
         if (mapped.length === 0) {
           showBanner(
             "error",
@@ -259,100 +298,209 @@ export function AdminPanelView({
     });
   };
 
-  const handleImportStudents = async () => {
+  const requestImportStudents = () => {
     if (parsedRows.length === 0) return;
-    setImporting(true);
-    try {
-      const res = await fetch("/api/admin/students", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ students: parsedRows }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showBanner("error", data.error || "Import failed");
-        return;
-      }
-      showBanner(
-        "success",
-        `Imported ${data.importedCount ?? parsedRows.length} new students to partitioned DB.`
-      );
-      setParsedRows([]);
-      setExcelPasteText("");
-      loadPanelData();
-    } finally {
-      setImporting(false);
-    }
+    setConfirmState({
+      title: "Confirm Bulk Student Import",
+      description: `Import ${parsedRows.length} student record(s) into the partitioned Student database? Existing duplicates will be skipped.`,
+      confirmLabel: `Import ${parsedRows.length} Students`,
+      onConfirm: async () => {
+        const res = await fetch("/api/admin/students", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ students: parsedRows }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner("error", data.error || "Import failed");
+          return;
+        }
+        showBanner(
+          "success",
+          `Imported ${data.importedCount ?? parsedRows.length} new students.`
+        );
+        setParsedRows([]);
+        setExcelPasteText("");
+        await loadPanelData();
+      },
+    });
   };
 
-  // Tab 2: Users
-  const handleCreateUser = async (e: React.FormEvent) => {
+  // Tab 2: Users (with confirmations)
+  const requestCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
-    setCreatingUser(true);
+    const uname = newUsername.trim();
+    setConfirmState({
+      title: "Confirm Account Creation",
+      description: `Create ${newRole} account "${uname}"${
+        newRole === "STAFF" ? ` for ${newDept} department` : ""
+      }?`,
+      confirmLabel: "Create Account",
+      onConfirm: async () => {
+        const res = await fetch("/api/admin/users", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: uname,
+            password: newPassword,
+            role: newRole,
+            department: newRole === "STAFF" ? newDept : null,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner("error", data.error || "Failed to create user");
+          return;
+        }
+        showBanner("success", `User "${data.user.username}" created.`);
+        setNewUsername("");
+        setNewPassword("");
+        await loadPanelData();
+      },
+    });
+  };
+
+  const requestResetPassword = (u: UserRow) => {
+    if (!resetPasswordVal.trim() || resetPasswordVal.length < 6) {
+      showBanner("error", "Password must be at least 6 characters.");
+      return;
+    }
+    setConfirmState({
+      title: "Confirm Password Reset",
+      description: `Reset the login password for "${u.username}" (${u.role})?`,
+      confirmLabel: "Reset Password",
+      onConfirm: async () => {
+        const res = await fetch("/api/admin/users", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: u.id, password: resetPasswordVal }),
+        });
+        if (res.ok) {
+          showBanner("success", `Password reset for "${u.username}".`);
+          setResetUserId(null);
+          setResetPasswordVal("");
+          await loadPanelData();
+        } else {
+          const data = await res.json();
+          showBanner("error", data.error || "Failed to reset password");
+        }
+      },
+    });
+  };
+
+  const requestDeleteUser = (u: UserRow) => {
+    setConfirmState({
+      title: "Delete Staff Account",
+      description: `Permanently delete user "${u.username}" (${u.role})? They will immediately lose access.`,
+      confirmLabel: "Yes, Delete User",
+      destructive: true,
+      onConfirm: async () => {
+        const res = await fetch(
+          `/api/admin/users?id=${encodeURIComponent(u.id)}`,
+          { method: "DELETE" }
+        );
+        if (res.ok) {
+          showBanner("success", `Deleted user "${u.username}".`);
+          await loadPanelData();
+        } else {
+          const data = await res.json();
+          showBanner("error", data.error || "Failed to delete user");
+        }
+      },
+    });
+  };
+
+  // Tab 3: Database Explorer (Filter-First)
+  const runDbFilterQuery = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setDbError("");
+    setDbLoading(true);
+    setDbEditIndex(null);
     try {
-      const res = await fetch("/api/admin/users", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: newUsername.trim(),
-          password: newPassword,
-          role: newRole,
-          department: newRole === "STAFF" ? newDept : null,
-        }),
+      const params = new URLSearchParams({
+        table: dbTable,
+        ...(dbDept !== "ALL" ? { department: dbDept } : {}),
+        ...(dbBatch.trim() ? { batchYear: dbBatch.trim() } : {}),
+        ...(dbDateKey.trim() ? { dateKey: dbDateKey.trim() } : {}),
+        ...(dbRole !== "ALL" ? { role: dbRole } : {}),
+        ...(dbSearch.trim() ? { search: dbSearch.trim() } : {}),
       });
+      const res = await fetch(`/api/admin/db?${params.toString()}`);
       const data = await res.json();
       if (!res.ok) {
-        showBanner("error", data.error || "Failed to create user");
+        setDbRows([]);
+        setDbError(data.error || "Apply a filter to view records.");
         return;
       }
-      showBanner("success", `User "${data.user.username}" created.`);
-      setNewUsername("");
-      setNewPassword("");
-      loadPanelData();
+      setDbRows(data.rows || []);
     } finally {
-      setCreatingUser(false);
+      setDbLoading(false);
     }
   };
 
-  const handleResetPassword = async (id: string) => {
-    if (!resetPasswordVal.trim()) return;
-    const res = await fetch("/api/admin/users", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, password: resetPasswordVal }),
+  const requestDbSaveEdit = (row: Record<string, unknown>) => {
+    setConfirmState({
+      title: `Update ${dbTable} Record`,
+      description: `Apply edits to this ${dbTable} record? This change is logged in the Audit Trail.`,
+      confirmLabel: "Save Record",
+      onConfirm: async () => {
+        const payload = { ...row, ...dbEditDraft };
+        const res = await fetch("/api/admin/db", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ table: dbTable, payload }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner("error", data.error || "Update failed");
+          return;
+        }
+        showBanner("success", `Updated ${dbTable} record.`);
+        setDbEditIndex(null);
+        await runDbFilterQuery();
+        await loadPanelData();
+      },
     });
-    if (res.ok) {
-      showBanner("success", "Password updated.");
-      setResetUserId(null);
-      setResetPasswordVal("");
-      loadPanelData();
-    } else {
-      const data = await res.json();
-      showBanner("error", data.error || "Failed to reset password");
-    }
   };
 
-  const handleDeleteUser = async (id: string, username: string) => {
-    const res = await fetch(`/api/admin/users?id=${encodeURIComponent(id)}`, {
-      method: "DELETE",
+  const requestDbDelete = (row: Record<string, unknown>) => {
+    const key: Record<string, string> = {};
+    if (row.id) key.id = String(row.id);
+    if (row.regNo) key.regNo = String(row.regNo);
+    if (row.department) key.department = String(row.department);
+    if (row.code) key.code = String(row.code);
+
+    setConfirmState({
+      title: `Delete ${dbTable} Record`,
+      description: `Permanently delete this record from ${dbTable}? This cannot be undone.`,
+      confirmLabel: "Yes, Delete",
+      destructive: true,
+      onConfirm: async () => {
+        const res = await fetch("/api/admin/db", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ table: dbTable, key }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner("error", data.error || "Delete failed");
+          return;
+        }
+        showBanner("success", `Deleted record from ${dbTable}.`);
+        await runDbFilterQuery();
+        await loadPanelData();
+      },
     });
-    if (res.ok) {
-      showBanner("success", `Deleted user "${username}".`);
-      loadPanelData();
-    } else {
-      const data = await res.json();
-      showBanner("error", data.error || "Failed to delete user");
-    }
   };
 
-  // Tab 3: Department Mapping Builder + Settings
+  // Tab 4: Settings & Passed-Out Batches
   const handleAddDeptRow = () => {
     const code = newCodeInput.trim();
     const name = newDeptNameInput.trim().toUpperCase();
     if (!/^\d{3}$/.test(code) || !name) {
       showBanner(
         "error",
-        "Enter a 3-digit department code (e.g. 104) and department name (e.g. CSE)."
+        "Enter a 3-digit department code (e.g. 105) and name (e.g. EEE)."
       );
       return;
     }
@@ -365,83 +513,125 @@ export function AdminPanelView({
     setNewDeptNameInput("");
   };
 
-  const handleSaveSettings = async (e: React.FormEvent) => {
+  const requestSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
     if (Object.keys(activeDeptMap).length === 0) {
       showBanner("error", "Add at least one department mapping.");
       return;
     }
-
-    setSavingSettings(true);
-    try {
-      const res = await fetch("/api/admin/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          collegeName: collegeName.trim(),
-          cutoffTime,
-          deptMapJson: activeDeptMap,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showBanner("error", data.error || "Failed to save settings");
-        return;
-      }
-      showBanner("success", "College settings & department codes saved.");
-      loadPanelData();
-    } finally {
-      setSavingSettings(false);
-    }
+    setConfirmState({
+      title: "Confirm College Settings Update",
+      description: `Save cutoff time (${cutoffTime}), college name ("${collegeName.trim()}"), and ${
+        Object.keys(activeDeptMap).length
+      } department mappings?`,
+      confirmLabel: "Save Settings",
+      onConfirm: async () => {
+        const res = await fetch("/api/admin/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            collegeName: collegeName.trim(),
+            cutoffTime,
+            deptMapJson: activeDeptMap,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner("error", data.error || "Failed to save settings");
+          return;
+        }
+        showBanner("success", "College settings & department codes saved.");
+        await loadPanelData();
+      },
+    });
   };
 
-  const handleArchiveGraduatedBatch = async () => {
-    const batch = parseInt(archiveBatchYear, 10);
-    if (Number.isNaN(batch) || batch < 2000 || batch > 2100) {
-      showBanner("error", "Enter a valid batch year (e.g. 2022).");
-      return;
-    }
-    setArchivingBatch(true);
-    try {
-      const res = await fetch("/api/admin/students/archive-batch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ batchYear: batch }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        showBanner(
-          "success",
-          `Archived ${data.archivedCount ?? 0} students from ${batch} batch into GraduatedStudent.`
-        );
-        loadPanelData();
-      } else {
-        showBanner("error", data.error || "Batch archive failed");
-      }
-    } finally {
-      setArchivingBatch(false);
-    }
+  const requestArchiveBatch = (b: BatchCount) => {
+    setConfirmState({
+      title: `Mark ${b.batchYear} Batch as Passed Out?`,
+      description: `Move all ${b.count} active student(s) from the ${b.batchYear} batch into the GraduatedStudent archive table?`,
+      confirmLabel: "Archive Passed-Out Batch",
+      onConfirm: async () => {
+        const res = await fetch("/api/admin/students/archive-batch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ batchYear: b.batchYear }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          showBanner(
+            "success",
+            `Archived ${data.archivedCount ?? 0} passed-out students from ${b.batchYear} batch.`
+          );
+          await loadPanelData();
+        } else {
+          showBanner("error", data.error || "Archive failed");
+        }
+      },
+    });
   };
 
-  const handlePurgeOldRecords = async () => {
-    setPurging(true);
-    try {
-      const res = await fetch("/api/admin/settings", { method: "DELETE" });
-      const data = await res.json();
-      if (res.ok) {
-        showBanner(
-          "success",
-          `Purged ${data.deletedCount ?? 0} records older than 1 year.`
-        );
-        loadPanelData();
-      } else {
-        showBanner("error", data.error || "Purge failed");
-      }
-    } finally {
-      setPurging(false);
-      setPurgeModalOpen(false);
-    }
+  const requestRestoreBatch = (b: BatchCount) => {
+    setConfirmState({
+      title: `Restore ${b.batchYear} Batch?`,
+      description: `Restore ${b.count} student(s) from ${b.batchYear} back into the active partitioned Student table?`,
+      confirmLabel: "Restore Batch",
+      onConfirm: async () => {
+        const res = await fetch("/api/admin/students/restore-batch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ batchYear: b.batchYear }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          showBanner(
+            "success",
+            `Restored ${data.restoredCount ?? 0} students from ${b.batchYear} batch.`
+          );
+          await loadPanelData();
+        } else {
+          showBanner("error", data.error || "Restore failed");
+        }
+      },
+    });
   };
+
+  const requestPurgeOldRecords = () => {
+    setConfirmState({
+      title: "Confirm Annual Purge (> 1 Year)",
+      description:
+        "Permanently delete all LateEntry records older than 365 days? Export Master CSV from Dean View first. This cannot be undone.",
+      confirmLabel: "Yes, Purge Old Records",
+      destructive: true,
+      onConfirm: async () => {
+        const res = await fetch("/api/admin/settings", { method: "DELETE" });
+        const data = await res.json();
+        if (res.ok) {
+          showBanner(
+            "success",
+            `Purged ${data.deletedCount ?? 0} records older than 1 year.`
+          );
+          await loadPanelData();
+        } else {
+          showBanner("error", data.error || "Purge failed");
+        }
+      },
+    });
+  };
+
+  const canEditDbTable =
+    dbTable === "Student" || dbTable === "LateEntry" || dbTable === "Department";
+  const canDeleteDbTable =
+    dbTable === "Student" ||
+    dbTable === "GraduatedStudent" ||
+    dbTable === "LateEntry" ||
+    dbTable === "User" ||
+    dbTable === "Department";
+
+  const dbColumns =
+    dbRows.length > 0
+      ? Object.keys(dbRows[0]).filter((k) => k !== "passwordHash")
+      : [];
 
   return (
     <main className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 space-y-5">
@@ -451,7 +641,7 @@ export function AdminPanelView({
             Super Admin Control Panel
           </h1>
           <p className="mt-0.5 text-xs text-[#71717A]">
-            Manage student partitions, staff accounts, and college settings
+            Full database control, student ingestion, staff accounts, and settings
           </p>
         </div>
         {studentCount !== null && (
@@ -479,17 +669,18 @@ export function AdminPanelView({
       )}
 
       {/* Tabs */}
-      <div className="bw-card grid w-full grid-cols-3 gap-1 p-1 sm:inline-flex sm:w-auto">
+      <div className="bw-card grid w-full grid-cols-2 gap-1 p-1 sm:inline-flex sm:w-auto">
         {[
-          { id: "students" as const, icon: Upload, label: "Bulk Student Upload" },
-          { id: "users" as const, icon: Users, label: "User & Role Management" },
-          { id: "settings" as const, icon: Settings, label: "College Settings" },
+          { id: "students" as const, icon: Upload, label: "Student Upload" },
+          { id: "users" as const, icon: Users, label: "Staff & Users" },
+          { id: "database" as const, icon: Database, label: "Database Explorer" },
+          { id: "settings" as const, icon: Settings, label: "Settings & Archive" },
         ].map(({ id, icon: Icon, label }) => (
           <button
             key={id}
             type="button"
             onClick={() => setActiveTab(id)}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-[11px] font-medium transition-all sm:px-4 sm:text-xs ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-all ${
               activeTab === id
                 ? "bg-[#09090B] text-white"
                 : "text-[#71717A] hover:text-[#09090B]"
@@ -501,7 +692,7 @@ export function AdminPanelView({
         ))}
       </div>
 
-      {/* Tab 1: Bulk Student Upload + Excel 2-Column Copy-Paste */}
+      {/* Tab 1: Bulk Student Upload */}
       {activeTab === "students" && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -603,13 +794,10 @@ export function AdminPanelView({
                   </button>
                   <button
                     type="button"
-                    onClick={handleImportStudents}
-                    disabled={importing}
+                    onClick={requestImportStudents}
                     className="btn-black h-9 px-4 text-xs"
                   >
-                    {importing
-                      ? "Importing..."
-                      : `Import ${parsedRows.length} to Database`}
+                    Import {parsedRows.length} to Database
                   </button>
                 </div>
               </div>
@@ -649,7 +837,7 @@ export function AdminPanelView({
       {activeTab === "users" && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <form
-            onSubmit={handleCreateUser}
+            onSubmit={requestCreateUser}
             className="bw-card lg:col-span-4 p-5 space-y-3 self-start"
           >
             <div className="flex items-center gap-2">
@@ -721,12 +909,8 @@ export function AdminPanelView({
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={creatingUser}
-              className="btn-black h-10 w-full text-xs"
-            >
-              {creatingUser ? "Creating..." : "Create User"}
+            <button type="submit" className="btn-black h-10 w-full text-xs">
+              Create User
             </button>
           </form>
 
@@ -775,7 +959,7 @@ export function AdminPanelView({
                             </div>
                             <button
                               type="button"
-                              onClick={() => handleResetPassword(u.id)}
+                              onClick={() => requestResetPassword(u)}
                               className="btn-black h-8 px-2.5 text-[11px]"
                             >
                               Save
@@ -804,9 +988,7 @@ export function AdminPanelView({
                             {u.username !== currentUsername && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleDeleteUser(u.id, u.username)
-                                }
+                                onClick={() => requestDeleteUser(u)}
                                 className="inline-flex items-center gap-1 text-red-600 hover:text-red-800"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -824,12 +1006,275 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Tab 3: Professional College Settings (No JSON) & Archives */}
+      {/* Tab 3: Database Explorer (Filter-Only Full DB Control) */}
+      {activeTab === "database" && (
+        <div className="space-y-4">
+          <form onSubmit={runDbFilterQuery} className="bw-card p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[#09090B]">
+                  Database Explorer (Filter Required)
+                </h2>
+                <p className="text-xs text-[#71717A]">
+                  Inspect, edit, or delete records from any table by applying at
+                  least one filter
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={dbLoading}
+                className="btn-black inline-flex h-9 items-center gap-1.5 px-4 text-xs"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span>{dbLoading ? "Querying..." : "Query Filtered Rows"}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                  Table
+                </label>
+                <select
+                  value={dbTable}
+                  onChange={(e) => {
+                    setDbTable(e.target.value as DbTableName);
+                    setDbRows([]);
+                    setDbError("");
+                  }}
+                  className="bw-input h-9 w-full px-2.5 text-xs font-medium"
+                >
+                  <option value="Student">Student (Partitioned)</option>
+                  <option value="GraduatedStudent">GraduatedStudent</option>
+                  <option value="LateEntry">LateEntry</option>
+                  <option value="User">User</option>
+                  <option value="Department">Department</option>
+                  <option value="AuditLog">AuditLog</option>
+                  <option value="SystemConfig">SystemConfig</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                  Department
+                </label>
+                <select
+                  value={dbDept}
+                  onChange={(e) => setDbDept(e.target.value)}
+                  className="bw-input h-9 w-full px-2.5 text-xs"
+                >
+                  <option value="ALL">All Departments</option>
+                  {deptOptions.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                  Batch Year
+                </label>
+                <input
+                  type="number"
+                  value={dbBatch}
+                  onChange={(e) => setDbBatch(e.target.value)}
+                  placeholder="e.g. 2024"
+                  className="bw-input h-9 w-full px-2.5 font-mono text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                  Date (YYYY-MM-DD)
+                </label>
+                <input
+                  type="date"
+                  value={dbDateKey}
+                  onChange={(e) => setDbDateKey(e.target.value)}
+                  className="bw-input h-9 w-full px-2.5 font-mono text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                  Role (Users)
+                </label>
+                <select
+                  value={dbRole}
+                  onChange={(e) => setDbRole(e.target.value)}
+                  className="bw-input h-9 w-full px-2.5 text-xs"
+                >
+                  <option value="ALL">All Roles</option>
+                  <option value="SECURITY">SECURITY</option>
+                  <option value="STAFF">STAFF</option>
+                  <option value="DEAN">DEAN</option>
+                  <option value="SUPER_ADMIN">SUPER_ADMIN</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                  Search Keyword
+                </label>
+                <input
+                  type="text"
+                  value={dbSearch}
+                  onChange={(e) => setDbSearch(e.target.value)}
+                  placeholder="Reg No, Name, Action..."
+                  className="bw-input h-9 w-full px-2.5 text-xs"
+                />
+              </div>
+            </div>
+
+            {dbError && (
+              <p className="text-xs font-medium text-amber-700">{dbError}</p>
+            )}
+          </form>
+
+          <div className="bw-card overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+                    {dbColumns.length === 0 ? (
+                      <th className="px-4 py-3 font-medium">Results</th>
+                    ) : (
+                      <>
+                        {dbColumns.map((col) => (
+                          <th key={col} className="px-4 py-3 font-medium">
+                            {col}
+                          </th>
+                        ))}
+                        {(canEditDbTable || canDeleteDbTable) && (
+                          <th className="px-4 py-3 font-medium text-right">
+                            Actions
+                          </th>
+                        )}
+                      </>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E7EB]">
+                  {dbRows.length === 0 ? (
+                    <tr>
+                      <td className="px-4 py-10 text-center text-xs text-[#71717A]">
+                        Select a table, apply at least one filter above, and
+                        click &ldquo;Query Filtered Rows&rdquo;.
+                      </td>
+                    </tr>
+                  ) : (
+                    dbRows.map((row, idx) => {
+                      const isEditing = dbEditIndex === idx;
+                      return (
+                        <tr key={idx} className="hover:bg-[#FAFAFA]">
+                          {dbColumns.map((col) => {
+                            const val = row[col];
+                            const editableField =
+                              isEditing &&
+                              ((dbTable === "Student" &&
+                                (col === "name" || col === "batchYear")) ||
+                                (dbTable === "LateEntry" &&
+                                  (col === "studentName" ||
+                                    col === "department" ||
+                                    col === "minutesLate")) ||
+                                (dbTable === "Department" && col === "name"));
+
+                            return (
+                              <td
+                                key={col}
+                                className="max-w-[260px] truncate px-4 py-2.5 font-mono text-[11px]"
+                              >
+                                {editableField ? (
+                                  <input
+                                    type="text"
+                                    value={dbEditDraft[col] ?? ""}
+                                    onChange={(e) =>
+                                      setDbEditDraft((prev) => ({
+                                        ...prev,
+                                        [col]: e.target.value,
+                                      }))
+                                    }
+                                    className="bw-input h-7 w-full px-2 text-xs"
+                                  />
+                                ) : typeof val === "object" && val !== null ? (
+                                  JSON.stringify(val)
+                                ) : (
+                                  String(val ?? "—")
+                                )}
+                              </td>
+                            );
+                          })}
+                          {(canEditDbTable || canDeleteDbTable) && (
+                            <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                              {isEditing ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => requestDbSaveEdit(row)}
+                                    className="btn-black inline-flex h-7 w-7 items-center justify-center"
+                                  >
+                                    <Check className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDbEditIndex(null)}
+                                    className="btn-white inline-flex h-7 w-7 items-center justify-center"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center gap-2">
+                                  {canEditDbTable && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setDbEditIndex(idx);
+                                        const draft: Record<string, string> = {};
+                                        for (const k of dbColumns) {
+                                          draft[k] = String(row[k] ?? "");
+                                        }
+                                        setDbEditDraft(draft);
+                                      }}
+                                      className="text-[#71717A] hover:text-[#09090B]"
+                                      title="Edit row"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                  {canDeleteDbTable && (
+                                    <button
+                                      type="button"
+                                      onClick={() => requestDbDelete(row)}
+                                      className="text-red-500 hover:text-red-700"
+                                      title="Delete row"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: Settings, Passed-Out Students & Audit Log */}
       {activeTab === "settings" && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <form
-              onSubmit={handleSaveSettings}
+              onSubmit={requestSaveSettings}
               className="bw-card lg:col-span-7 p-5 space-y-5"
             >
               <div>
@@ -837,7 +1282,7 @@ export function AdminPanelView({
                   College Configuration
                 </h2>
                 <p className="mt-0.5 text-xs text-[#71717A]">
-                  General campus settings and Register No department codes
+                  Campus settings and Register No department codes
                 </p>
               </div>
 
@@ -869,7 +1314,6 @@ export function AdminPanelView({
                 </div>
               </div>
 
-              {/* Interactive Department Mapping Editor */}
               <div className="space-y-2.5">
                 <label className="block text-xs font-medium text-[#09090B]">
                   Department Code Mapping
@@ -923,7 +1367,6 @@ export function AdminPanelView({
                             )
                           }
                           className="rounded p-1 text-[#71717A] hover:text-red-600"
-                          title="Remove department"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -931,7 +1374,6 @@ export function AdminPanelView({
                     </div>
                   ))}
 
-                  {/* Add new row */}
                   <div className="grid grid-cols-12 items-center gap-2 bg-[#FAFAFA] px-3 py-2.5">
                     <input
                       type="text"
@@ -962,54 +1404,91 @@ export function AdminPanelView({
                 </div>
               </div>
 
-              <button
-                type="submit"
-                disabled={savingSettings}
-                className="btn-black h-10 px-5 text-xs"
-              >
-                {savingSettings ? "Saving..." : "Save Settings"}
+              <button type="submit" className="btn-black h-10 px-5 text-xs">
+                Save Settings
               </button>
             </form>
 
+            {/* Simpler Passed-Out Students Management + Purge */}
             <div className="lg:col-span-5 space-y-4">
-              {/* Graduated Batch Archive */}
               <div className="bw-card p-5 space-y-3">
                 <div className="flex items-center gap-2">
                   <Archive className="h-4 w-4 text-[#09090B]" />
                   <h2 className="text-sm font-semibold text-[#09090B]">
-                    Archive Graduated Batch
+                    Passed-Out Students (One-Click Batch Archive)
                   </h2>
                 </div>
                 <p className="text-xs leading-relaxed text-[#71717A]">
-                  Move a graduated batch from the active partitioned{" "}
-                  <code className="font-mono text-[#09090B]">Student</code>{" "}
-                  tables into{" "}
+                  Archive an entire passed-out batch into{" "}
                   <code className="font-mono text-[#09090B]">
                     GraduatedStudent
-                  </code>
-                  .
+                  </code>{" "}
+                  in one click, or restore an archived batch if needed.
                 </p>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    min={2010}
-                    max={2099}
-                    value={archiveBatchYear}
-                    onChange={(e) => setArchiveBatchYear(e.target.value)}
-                    className="bw-input h-10 w-28 px-3 font-mono text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleArchiveGraduatedBatch}
-                    disabled={archivingBatch}
-                    className="btn-white h-10 px-4 text-xs"
-                  >
-                    {archivingBatch ? "Archiving..." : "Archive Batch"}
-                  </button>
+
+                <div className="space-y-2">
+                  {activeBatches.length === 0 ? (
+                    <p className="text-xs text-[#71717A]">
+                      No active batches found.
+                    </p>
+                  ) : (
+                    activeBatches.map((b) => (
+                      <div
+                        key={b.batchYear}
+                        className="flex items-center justify-between rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] px-3 py-2"
+                      >
+                        <div>
+                          <span className="font-mono text-xs font-semibold text-[#09090B]">
+                            {b.batchYear} Batch
+                          </span>
+                          <span className="ml-2 text-xs text-[#71717A]">
+                            ({b.count} active)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => requestArchiveBatch(b)}
+                          className="btn-white h-8 px-3 text-xs"
+                        >
+                          Mark Passed Out
+                        </button>
+                      </div>
+                    ))
+                  )}
                 </div>
+
+                {graduatedBatches.length > 0 && (
+                  <div className="pt-2 border-t border-[#E5E7EB] space-y-2">
+                    <span className="block text-[11px] font-medium text-[#71717A]">
+                      Archived / Passed-Out Batches
+                    </span>
+                    {graduatedBatches.map((b) => (
+                      <div
+                        key={b.batchYear}
+                        className="flex items-center justify-between rounded-lg border border-[#E5E7EB] bg-white px-3 py-2"
+                      >
+                        <div>
+                          <span className="font-mono text-xs font-medium text-[#09090B]">
+                            {b.batchYear} Batch
+                          </span>
+                          <span className="ml-2 text-xs text-[#71717A]">
+                            ({b.count} archived)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => requestRestoreBatch(b)}
+                          className="btn-white inline-flex h-8 items-center gap-1 px-2.5 text-xs"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Restore</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              {/* Annual Purge */}
               <div className="bw-card border-red-200 p-5 space-y-3">
                 <h2 className="text-sm font-semibold text-red-700">
                   Annual Archive &amp; Purge
@@ -1020,7 +1499,7 @@ export function AdminPanelView({
                 </p>
                 <button
                   type="button"
-                  onClick={() => setPurgeModalOpen(true)}
+                  onClick={requestPurgeOldRecords}
                   className="inline-flex h-10 items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-4 text-xs font-medium text-red-700 hover:bg-red-100"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -1030,11 +1509,11 @@ export function AdminPanelView({
             </div>
           </div>
 
-          {/* Audit Logs */}
+          {/* Clear Human-Readable Audit Trail */}
           <div className="bw-card overflow-hidden">
             <div className="border-b border-[#E5E7EB] px-4 py-3">
               <h2 className="text-sm font-semibold text-[#09090B]">
-                Recent Audit Trail
+                Audit Trail (Clear Activity Log)
               </h2>
             </div>
             <div className="overflow-x-auto">
@@ -1043,7 +1522,7 @@ export function AdminPanelView({
                   <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
                     <th className="px-4 py-2.5 font-medium">Actor</th>
                     <th className="px-4 py-2.5 font-medium">Action</th>
-                    <th className="px-4 py-2.5 font-medium">Target</th>
+                    <th className="px-4 py-2.5 font-medium">What Happened</th>
                     <th className="px-4 py-2.5 font-medium text-right">Time</th>
                   </tr>
                 </thead>
@@ -1059,18 +1538,20 @@ export function AdminPanelView({
                     </tr>
                   ) : (
                     auditLogs.map((log) => (
-                      <tr key={log.id}>
-                        <td className="px-4 py-2.5 font-mono font-medium">
+                      <tr key={log.id} className="hover:bg-[#FAFAFA]">
+                        <td className="whitespace-nowrap px-4 py-2.5 font-mono font-medium text-[#09090B]">
                           {log.actorUsername}
                         </td>
-                        <td className="px-4 py-2.5 font-mono text-[#09090B]">
+                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-[#71717A]">
                           {log.action}
                         </td>
-                        <td className="px-4 py-2.5 text-[#71717A]">
-                          {log.targetType}
-                          {log.targetId ? ` (${log.targetId})` : ""}
+                        <td className="px-4 py-2.5 text-[#09090B]">
+                          {log.details?.summary ||
+                            `${log.action} on ${log.targetType}${
+                              log.targetId ? ` (${log.targetId})` : ""
+                            }`}
                         </td>
-                        <td className="px-4 py-2.5 text-right font-mono text-[#71717A]">
+                        <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#71717A]">
                           {new Date(log.createdAt).toLocaleString()}
                         </td>
                       </tr>
@@ -1083,37 +1564,25 @@ export function AdminPanelView({
         </div>
       )}
 
-      {purgeModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-          <div className="bw-card w-full max-w-sm p-5 space-y-4 shadow-lg">
-            <h3 className="text-sm font-semibold text-[#09090B]">
-              Confirm Annual Purge
-            </h3>
-            <p className="text-xs text-[#71717A]">
-              This will permanently delete all{" "}
-              <code className="font-mono text-[#09090B]">LateEntry</code>{" "}
-              records older than 365 days. This action cannot be undone.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPurgeModalOpen(false)}
-                className="btn-white h-9 px-3 text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handlePurgeOldRecords}
-                disabled={purging}
-                className="h-9 rounded-lg bg-red-600 px-3 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
-              >
-                {purging ? "Purging..." : "Yes, Purge"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ""}
+        description={confirmState?.description || ""}
+        confirmLabel={confirmState?.confirmLabel}
+        destructive={confirmState?.destructive}
+        loading={confirmBusy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          try {
+            await confirmState.onConfirm();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmState(null);
+          }
+        }}
+      />
     </main>
   );
 }

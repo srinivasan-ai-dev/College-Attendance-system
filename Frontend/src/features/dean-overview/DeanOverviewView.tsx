@@ -14,7 +14,8 @@ import {
   X,
 } from "lucide-react";
 import { formatYearLabel, getISTParts } from "@backend/shared/auParser";
-import { downloadCsv } from "@/lib/csvExport";
+import { downloadCsv, excelText } from "@/lib/csvExport";
+import { ConfirmModal } from "@/features/shared/ConfirmModal";
 import type { ReportEntry } from "@/features/staff-dashboard/StaffDashboardView";
 
 interface DeanOverviewViewProps {
@@ -43,7 +44,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  // Edit record state (DEAN & SUPER_ADMIN)
+  // Edit record state (SUPER_ADMIN only; Dean only has Delete)
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editDept, setEditDept] = useState("");
@@ -53,6 +54,16 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   const [resolvingEntry, setResolvingEntry] = useState<ReportEntry | null>(null);
   const [resolveName, setResolveName] = useState("");
   const [resolving, setResolving] = useState(false);
+
+  // Confirmation modal for sensitive actions
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    destructive?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const fetchReport = useCallback(async () => {
     setLoading(true);
@@ -87,65 +98,94 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
     setTimeout(() => setStatusMsg(null), 3500);
   };
 
-  const handleSaveEdit = async (id: string) => {
-    const res = await fetch("/api/attendance", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id,
-        studentName: editName.trim(),
-        department: editDept,
-        minutesLate: Number(editMinutes),
-      }),
+  const requestSaveEdit = (entry: ReportEntry) => {
+    setConfirmState({
+      title: "Confirm Record Update",
+      description: `Update late entry for ${entry.regNo} to "${editName
+        .trim()
+        .toUpperCase()}" (${editDept}, ${editMinutes} mins late)?`,
+      confirmLabel: "Save Changes",
+      onConfirm: async () => {
+        const res = await fetch("/api/attendance", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: entry.id,
+            studentName: editName.trim(),
+            department: editDept,
+            minutesLate: Number(editMinutes),
+          }),
+        });
+        if (res.ok) {
+          setEditingId(null);
+          flashStatus("Record updated and logged to Audit Trail.");
+          await fetchReport();
+        }
+      },
     });
-    if (res.ok) {
-      setEditingId(null);
-      flashStatus("Record updated.");
-      fetchReport();
-    }
   };
 
-  const handleDeleteEntry = async (id: string) => {
-    const res = await fetch(`/api/attendance?id=${encodeURIComponent(id)}`, {
-      method: "DELETE",
+  const requestDeleteEntry = (entry: ReportEntry) => {
+    setConfirmState({
+      title: "Delete Late Entry",
+      description: `Permanently delete the late entry for ${entry.regNo} (${entry.studentName}) on ${entry.dateKey}? This action will be recorded in the Audit Log.`,
+      confirmLabel: "Yes, Delete Record",
+      destructive: true,
+      onConfirm: async () => {
+        const res = await fetch(
+          `/api/attendance?id=${encodeURIComponent(entry.id)}`,
+          { method: "DELETE" }
+        );
+        if (res.ok) {
+          flashStatus("Record deleted and logged to Audit Trail.");
+          await fetchReport();
+        }
+      },
     });
-    if (res.ok) {
-      flashStatus("Record deleted.");
-      fetchReport();
-    }
   };
 
   const handleResolveToDb = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resolvingEntry || !resolveName.trim()) return;
-    setResolving(true);
-    try {
-      const res = await fetch("/api/admin/students/resolve", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          regNo: resolvingEntry.regNo,
-          name: resolveName.trim(),
-          department: resolvingEntry.department,
-        }),
-      });
-      if (res.ok) {
-        flashStatus(
-          `Added ${resolvingEntry.regNo} (${resolveName.trim().toUpperCase()}) to Student DB & updated records.`
-        );
-        setResolvingEntry(null);
-        setResolveName("");
-        fetchReport();
-      }
-    } finally {
-      setResolving(false);
-    }
+    const target = resolvingEntry;
+    const name = resolveName.trim().toUpperCase();
+    setResolvingEntry(null);
+
+    setConfirmState({
+      title: "Confirm Add Student to Database",
+      description: `Add ${target.regNo} ("${name}", ${target.department}) to the Student database and resolve all matching UNREGISTERED entries?`,
+      confirmLabel: "Add & Resolve",
+      onConfirm: async () => {
+        setResolving(true);
+        try {
+          const res = await fetch("/api/admin/students/resolve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              regNo: target.regNo,
+              name,
+              department: target.department,
+            }),
+          });
+          if (res.ok) {
+            flashStatus(
+              `Added ${target.regNo} (${name}) to Student DB & resolved records.`
+            );
+            setResolveName("");
+            await fetchReport();
+          }
+        } finally {
+          setResolving(false);
+        }
+      },
+    });
   };
 
   const handleExportMasterCsv = () => {
     const todayKey = getISTParts().dateKey;
     const headers = [
-      "Date & Time (IST)",
+      "Date",
+      "Time (IST)",
       "Register No",
       "Student Name",
       "Department",
@@ -154,8 +194,9 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
       "Repeat Count",
     ];
     const rows = entries.map((e) => [
-      `${e.dateKey} ${getISTParts(new Date(e.timestamp)).timeFormatted}`,
-      e.regNo,
+      excelText(e.dateKey),
+      getISTParts(new Date(e.timestamp)).timeFormatted,
+      excelText(e.regNo),
       e.studentName,
       e.department,
       formatYearLabel(e.yearOfStudy),
@@ -175,7 +216,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
             College-Wide Late Attendance Overview
           </h1>
           <p className="mt-0.5 text-xs text-[#71717A]">
-            Executive summary &amp; record management across all departments
+            Executive summary across all departments
           </p>
         </div>
 
@@ -198,43 +239,49 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="bw-card p-4">
-          <div className="flex items-center justify-between">
+        <div className="bw-card p-4 flex items-center justify-between">
+          <div>
             <span className="text-xs font-medium text-[#71717A]">
               Total Late Entries
             </span>
-            <Users className="h-4 w-4 text-[#71717A]" />
+            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
+              {kpis.totalEntries}
+            </p>
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#09090B]">
-            {kpis.totalEntries}
-          </p>
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+            <Users className="h-4 w-4" />
+          </div>
         </div>
 
-        <div className="bw-card p-4">
-          <div className="flex items-center justify-between">
+        <div className="bw-card p-4 flex items-center justify-between">
+          <div>
             <span className="text-xs font-medium text-[#71717A]">
               Repeat Offenders (≥ 3x)
             </span>
-            <AlertCircle className="h-4 w-4 text-[#71717A]" />
+            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
+              {kpis.repeatOffenders}
+            </p>
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#09090B]">
-            {kpis.repeatOffenders}
-          </p>
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+            <AlertCircle className="h-4 w-4" />
+          </div>
         </div>
 
-        <div className="bw-card p-4">
-          <div className="flex items-center justify-between">
+        <div className="bw-card p-4 flex items-center justify-between">
+          <div>
             <span className="text-xs font-medium text-[#71717A]">
               Average Minutes Late
             </span>
-            <Clock className="h-4 w-4 text-[#71717A]" />
+            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
+              {kpis.avgMinutesLate}{" "}
+              <span className="text-xs font-sans font-normal text-[#71717A]">
+                mins
+              </span>
+            </p>
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#09090B]">
-            {kpis.avgMinutesLate}{" "}
-            <span className="text-xs font-sans font-normal text-[#71717A]">
-              mins
-            </span>
-          </p>
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+            <Clock className="h-4 w-4" />
+          </div>
         </div>
       </div>
 
@@ -268,7 +315,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
       {/* Filter Bar */}
       <div className="bw-card flex flex-col gap-3 p-3.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-0.5">
+          <div className="inline-flex rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-1">
             {(
               [
                 ["today", "Today"],
@@ -295,7 +342,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
             value={department}
             onChange={(e) => setDepartment(e.target.value)}
             aria-label="Filter by department"
-            className="bw-input h-8 px-2.5 text-xs font-medium"
+            className="bw-input h-9 px-2.5 text-xs font-medium"
           >
             <option value="all">All Departments</option>
             {departments.map((d) => (
@@ -309,19 +356,19 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
             value={year}
             onChange={(e) => setYear(e.target.value as YearFilter)}
             aria-label="Filter by year"
-            className="bw-input h-8 px-2.5 text-xs font-medium"
+            className="bw-input h-9 px-2.5 text-xs font-medium"
           >
             <option value="all">All Years</option>
-            <option value="1">1st Yr</option>
-            <option value="2">2nd Yr</option>
-            <option value="3">3rd Yr</option>
-            <option value="4">4th Yr</option>
+            <option value="1">1st Year</option>
+            <option value="2">2nd Year</option>
+            <option value="3">3rd Year</option>
+            <option value="4">4th Year</option>
           </select>
 
           <button
             type="button"
             onClick={() => setUnregisteredOnly((v) => !v)}
-            className={`h-8 rounded-lg border px-2.5 text-xs font-medium transition-all ${
+            className={`h-9 rounded-lg border px-3 text-xs font-medium transition-all ${
               unregisteredOnly
                 ? "border-amber-400 bg-amber-100 text-amber-900"
                 : "border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A] hover:text-[#09090B]"
@@ -336,7 +383,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
           onClick={() =>
             setSortBy((prev) => (prev === "recent" ? "repeats" : "recent"))
           }
-          className="btn-white inline-flex h-8 items-center gap-1.5 self-start px-3 text-xs lg:self-auto"
+          className="btn-white inline-flex h-9 items-center gap-1.5 self-start px-3 text-xs lg:self-auto"
         >
           <ArrowUpDown className="h-3.5 w-3.5 text-[#71717A]" />
           <span>
@@ -382,7 +429,8 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                 </tr>
               ) : (
                 entries.map((entry) => {
-                  const isEditing = editingId === entry.id;
+                  const isEditing =
+                    role === "SUPER_ADMIN" && editingId === entry.id;
                   const isUnregistered = entry.studentName === "UNREGISTERED";
 
                   return (
@@ -473,7 +521,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={() => handleSaveEdit(entry.id)}
+                              onClick={() => requestSaveEdit(entry)}
                               className="btn-black inline-flex h-7 w-7 items-center justify-center"
                               title="Save"
                             >
@@ -490,22 +538,24 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                           </div>
                         ) : (
                           <div className="inline-flex items-center gap-2">
+                            {role === "SUPER_ADMIN" && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingId(entry.id);
+                                  setEditName(entry.studentName);
+                                  setEditDept(entry.department);
+                                  setEditMinutes(String(entry.minutesLate));
+                                }}
+                                className="text-[#71717A] hover:text-[#09090B]"
+                                title="Edit record"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => {
-                                setEditingId(entry.id);
-                                setEditName(entry.studentName);
-                                setEditDept(entry.department);
-                                setEditMinutes(String(entry.minutesLate));
-                              }}
-                              className="text-[#71717A] hover:text-[#09090B]"
-                              title="Edit record"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteEntry(entry.id)}
+                              onClick={() => requestDeleteEntry(entry)}
                               className="text-red-500 hover:text-red-700"
                               title="Delete record"
                             >
@@ -571,12 +621,32 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                 disabled={resolving || !resolveName.trim()}
                 className="btn-black h-9 px-4 text-xs"
               >
-                {resolving ? "Saving..." : "Save & Resolve"}
+                Continue
               </button>
             </div>
           </form>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ""}
+        description={confirmState?.description || ""}
+        confirmLabel={confirmState?.confirmLabel}
+        destructive={confirmState?.destructive}
+        loading={confirmBusy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          try {
+            await confirmState.onConfirm();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmState(null);
+          }
+        }}
+      />
     </main>
   );
 }

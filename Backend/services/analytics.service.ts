@@ -182,7 +182,12 @@ export const analyticsService = {
           action: "EDIT_LATE_ENTRY",
           targetType: "LateEntry",
           targetId: updated.id,
-          details: JSON.parse(JSON.stringify(data)),
+          details: JSON.parse(
+            JSON.stringify({
+              summary: `Edited late entry for ${updated.regNo} (${updated.studentName}) on ${updated.dateKey}`,
+              ...data,
+            })
+          ),
         },
       })
       .catch(() => {});
@@ -205,7 +210,12 @@ export const analyticsService = {
           action: "DELETE_LATE_ENTRY",
           targetType: "LateEntry",
           targetId: id,
-          details: { regNo: deleted.regNo, dateKey: deleted.dateKey },
+          details: {
+            summary: `Deleted late entry for ${deleted.regNo} (${deleted.studentName}) on ${deleted.dateKey}`,
+            regNo: deleted.regNo,
+            studentName: deleted.studentName,
+            dateKey: deleted.dateKey,
+          },
         },
       })
       .catch(() => {});
