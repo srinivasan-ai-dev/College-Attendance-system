@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "scripts": {
-    "dev": "next dev Frontend --turbopack",
+    "dev": "node --env-file=.env node_modules/next/dist/bin/next dev Frontend --turbopack",
     "dev:all": "node Backend/dev-runner.mjs",
     "service:auth": "tsx Backend/services/auth-server.ts",
     "service:scanner": "tsx Backend/services/scanner-server.ts",

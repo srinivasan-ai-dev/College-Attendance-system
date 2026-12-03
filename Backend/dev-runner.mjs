@@ -1,5 +1,11 @@
 import { spawn } from "node:child_process";
 
+try {
+  process.loadEnvFile?.();
+} catch {
+  // Ignore if .env does not exist
+}
+
 const processes = [
   { name: "auth-service", cmd: "npx", args: ["tsx", "Backend/services/auth-server.ts"] },
   { name: "scanner-service", cmd: "npx", args: ["tsx", "Backend/services/scanner-server.ts"] },
