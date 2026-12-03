@@ -21,7 +21,7 @@ app.route(
   })
 );
 
-app.route("PATCH", "/entries", ["DEAN", "SUPER_ADMIN"], async ({ body, user }) => {
+app.route("PATCH", "/entries", ["SUPER_ADMIN"], async ({ body, user }) => {
   const entry = await analyticsService.updateEntry(user!, {
     id: typeof body.id === "string" ? body.id : "",
     studentName:

@@ -65,10 +65,10 @@ export async function POST(request: NextRequest) {
 }
 
 /**
- * Only DEAN and SUPER_ADMIN can edit LateEntry records.
+ * Only SUPER_ADMIN can edit LateEntry records via /api/admin/db; kept strict here too.
  */
 export async function PATCH(request: NextRequest) {
-  const auth = await requireApiAuth(request, ["DEAN", "SUPER_ADMIN"]);
+  const auth = await requireApiAuth(request, ["SUPER_ADMIN"]);
   if ("error" in auth) return auth.error;
 
   const body = await request.json();

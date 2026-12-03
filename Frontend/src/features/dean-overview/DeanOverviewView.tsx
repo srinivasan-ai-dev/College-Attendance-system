@@ -7,11 +7,8 @@ import {
   AlertCircle,
   Clock,
   ArrowUpDown,
-  Pencil,
   Trash2,
   UserPlus,
-  Check,
-  X,
 } from "lucide-react";
 import { formatYearLabel, getISTParts } from "@backend/shared/auParser";
 import { downloadCsv, excelText } from "@/lib/csvExport";
@@ -43,12 +40,6 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   });
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-
-  // Edit record state (SUPER_ADMIN only; Dean only has Delete)
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editName, setEditName] = useState("");
-  const [editDept, setEditDept] = useState("");
-  const [editMinutes, setEditMinutes] = useState("");
 
   // Resolve UNREGISTERED to Student DB modal (SUPER_ADMIN)
   const [resolvingEntry, setResolvingEntry] = useState<ReportEntry | null>(null);
@@ -96,33 +87,6 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   const flashStatus = (msg: string) => {
     setStatusMsg(msg);
     setTimeout(() => setStatusMsg(null), 3500);
-  };
-
-  const requestSaveEdit = (entry: ReportEntry) => {
-    setConfirmState({
-      title: "Confirm Record Update",
-      description: `Update late entry for ${entry.regNo} to "${editName
-        .trim()
-        .toUpperCase()}" (${editDept}, ${editMinutes} mins late)?`,
-      confirmLabel: "Save Changes",
-      onConfirm: async () => {
-        const res = await fetch("/api/attendance", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: entry.id,
-            studentName: editName.trim(),
-            department: editDept,
-            minutesLate: Number(editMinutes),
-          }),
-        });
-        if (res.ok) {
-          setEditingId(null);
-          flashStatus("Record updated and logged to Audit Trail.");
-          await fetchReport();
-        }
-      },
-    });
   };
 
   const requestDeleteEntry = (entry: ReportEntry) => {
@@ -429,8 +393,6 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                 </tr>
               ) : (
                 entries.map((entry) => {
-                  const isEditing =
-                    role === "SUPER_ADMIN" && editingId === entry.id;
                   const isUnregistered = entry.studentName === "UNREGISTERED";
 
                   return (
@@ -446,14 +408,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                         {entry.regNo}
                       </td>
                       <td className="px-4 py-3 font-medium text-[#09090B]">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            value={editName}
-                            onChange={(e) => setEditName(e.target.value)}
-                            className="bw-input h-8 w-44 px-2 text-xs uppercase"
-                          />
-                        ) : isUnregistered ? (
+                        {isUnregistered ? (
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
                               UNREGISTERED
@@ -484,85 +439,23 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                         )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 font-medium text-[#09090B]">
-                        {isEditing ? (
-                          <select
-                            value={editDept}
-                            onChange={(e) => setEditDept(e.target.value)}
-                            className="bw-input h-8 px-2 text-xs"
-                          >
-                            {departments.map((d) => (
-                              <option key={d} value={d}>
-                                {d}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          entry.department
-                        )}
+                        {entry.department}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-[#71717A]">
                         {formatYearLabel(entry.yearOfStudy)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            min={0}
-                            value={editMinutes}
-                            onChange={(e) => setEditMinutes(e.target.value)}
-                            className="bw-input h-8 w-16 px-2 text-right font-mono text-xs"
-                          />
-                        ) : (
-                          `${entry.minutesLate} min`
-                        )}
+                        {entry.minutesLate} min
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">
-                        {isEditing ? (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => requestSaveEdit(entry)}
-                              className="btn-black inline-flex h-7 w-7 items-center justify-center"
-                              title="Save"
-                            >
-                              <Check className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingId(null)}
-                              className="btn-white inline-flex h-7 w-7 items-center justify-center"
-                              title="Cancel"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center gap-2">
-                            {role === "SUPER_ADMIN" && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingId(entry.id);
-                                  setEditName(entry.studentName);
-                                  setEditDept(entry.department);
-                                  setEditMinutes(String(entry.minutesLate));
-                                }}
-                                className="text-[#71717A] hover:text-[#09090B]"
-                                title="Edit record"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => requestDeleteEntry(entry)}
-                              className="text-red-500 hover:text-red-700"
-                              title="Delete record"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => requestDeleteEntry(entry)}
+                          className="text-red-500 hover:text-red-700"
+                          title="Delete record"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </td>
                     </tr>
                   );
