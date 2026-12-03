@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
+import { PwaRegistrar } from "@/features/shared/PwaRegistrar";
 import "./globals.css";
 
 const inter = Inter({
@@ -19,6 +20,15 @@ export const metadata: Metadata = {
   description:
     "Minimalist, offline-first QR late attendance system for Anna University",
   manifest: "/manifest.json",
+  icons: {
+    icon: "/icon-192.png",
+    apple: "/apple-touch-icon.png",
+  },
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "GatePass AU",
+  },
 };
 
 export const viewport: Viewport = {
@@ -36,6 +46,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`}>
       <body className="min-h-screen bg-[#FAFAFA] font-sans text-[#09090B] antialiased">
+        <PwaRegistrar />
         {children}
       </body>
     </html>

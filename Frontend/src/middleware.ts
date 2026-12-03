@@ -12,6 +12,9 @@ const PUBLIC_PATHS = [
   "/api/auth/login",
   "/api/health",
   "/manifest.json",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/apple-touch-icon.png",
   "/logo.jpg",
   "/sw.js",
 ];
@@ -22,14 +25,24 @@ export async function middleware(request: NextRequest) {
   if (
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico" ||
-    pathname === "/icon.jpg" ||
-    PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + "/"))
+    pathname === "/icon.jpg"
   ) {
     return NextResponse.next();
   }
 
   const token = request.cookies.get(AUTH_COOKIE_NAME)?.value;
   const user = token ? await verifyAuthToken(token) : null;
+
+  // If already logged in and visiting /login, redirect straight to home screen
+  if (pathname === "/login" && user) {
+    return NextResponse.redirect(
+      new URL(getHomeRouteForRole(user.role), request.url)
+    );
+  }
+
+  if (PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + "/"))) {
+    return NextResponse.next();
+  }
 
   if (!user) {
     if (pathname.startsWith("/api/")) {
@@ -55,5 +68,7 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.jpg).*)"],
+  matcher: [
+    "/((?!_next/static|_next/image|favicon.ico|icon.jpg|icon-192.png|icon-512.png|apple-touch-icon.png|logo.jpg).*)",
+  ],
 };

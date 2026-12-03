@@ -1,14 +1,40 @@
 import { NextRequest, NextResponse } from "next/server";
 import { AUTH_COOKIE_NAME } from "@backend/shared/authMiddleware";
 import { ServiceError } from "@backend/shared/httpServer";
+import {
+  checkLoginRateLimit,
+  clearLoginRateLimit,
+  recordFailedLogin,
+} from "@backend/shared/rateLimit";
 import { authService } from "@backend/services/auth.service";
 import { SERVICE_URLS } from "@/lib/gateway";
 
 export async function POST(request: NextRequest) {
+  const ip =
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    request.headers.get("x-real-ip") ||
+    "unknown";
+
   try {
     const body = await request.json();
     const username = typeof body.username === "string" ? body.username : "";
     const password = typeof body.password === "string" ? body.password : "";
+
+    const rateKey = `${ip}:${username.trim().toLowerCase()}`;
+    const rate = await checkLoginRateLimit(rateKey);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          error: `Too many failed login attempts. Try again in ${Math.ceil(
+            rate.retryAfterSeconds / 60
+          )} minute(s).`,
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSeconds) },
+        }
+      );
+    }
 
     let result: { token: string; user: unknown; redirectTo: string };
 
@@ -22,12 +48,26 @@ export async function POST(request: NextRequest) {
       });
       const data = await upstream.json();
       if (!upstream.ok) {
+        if (upstream.status === 401) await recordFailedLogin(rateKey);
         return NextResponse.json(data, { status: upstream.status });
       }
       result = data;
     } catch {
-      result = await authService.authenticate(username, password);
+      try {
+        result = await authService.authenticate(username, password);
+      } catch (err) {
+        if (err instanceof ServiceError && err.statusCode === 401) {
+          await recordFailedLogin(rateKey);
+        }
+        throw err;
+      }
     }
+
+    await clearLoginRateLimit(rateKey);
+
+    const isHttps =
+      request.nextUrl.protocol === "https:" ||
+      request.headers.get("x-forwarded-proto") === "https";
 
     const response = NextResponse.json({
       user: result.user,
@@ -36,10 +76,10 @@ export async function POST(request: NextRequest) {
 
     response.cookies.set(AUTH_COOKIE_NAME, result.token, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict",
+      secure: isHttps,
+      sameSite: "lax",
       path: "/",
-      maxAge: 60 * 60 * 24 * 7,
+      maxAge: 60 * 60 * 24 * 30, // 30 days (720 hours)
     });
 
     return response;

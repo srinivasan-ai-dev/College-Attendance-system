@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Download, Search, Users, AlertCircle, Clock, X } from "lucide-react";
+import { Download, Search, Users, AlertCircle, Clock, X, RefreshCw } from "lucide-react";
 import { formatYearLabel, getISTParts } from "@backend/shared/auParser";
 import { downloadCsv, excelText } from "@/lib/csvExport";
 
@@ -43,31 +43,50 @@ export function StaffDashboardView({
   });
   const [loading, setLoading] = useState(true);
 
-  const fetchReport = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({
-        range,
-        year,
-        search: search.trim(),
-        ...(canSwitchDepartment ? { department: selectedDept } : {}),
-      });
-      const res = await fetch(`/api/attendance?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setEntries(data.entries || []);
-        setKpis(
-          data.kpis || { totalEntries: 0, repeatOffenders: 0, avgMinutesLate: 0 }
-        );
+  const fetchReport = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const params = new URLSearchParams({
+          range,
+          year,
+          search: search.trim(),
+          ...(canSwitchDepartment ? { department: selectedDept } : {}),
+        });
+        const res = await fetch(`/api/attendance?${params.toString()}`, {
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setEntries(data.entries || []);
+          setKpis(
+            data.kpis || {
+              totalEntries: 0,
+              repeatOffenders: 0,
+              avgMinutesLate: 0,
+            }
+          );
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [range, year, search, canSwitchDepartment, selectedDept]);
+    },
+    [range, year, search, canSwitchDepartment, selectedDept]
+  );
 
   useEffect(() => {
-    const timer = setTimeout(fetchReport, 150);
+    const timer = setTimeout(() => fetchReport(false), 150);
     return () => clearTimeout(timer);
+  }, [fetchReport]);
+
+  // Auto-refresh every 10 seconds while tab is active
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchReport(true);
+      }
+    }, 10000);
+    return () => clearInterval(interval);
   }, [fetchReport]);
 
   const handleExportCsv = () => {
@@ -105,7 +124,20 @@ export function StaffDashboardView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            Live · 10s
+          </span>
+          <button
+            type="button"
+            onClick={() => fetchReport(false)}
+            className="btn-white inline-flex h-10 items-center gap-1.5 px-3 text-xs"
+            title="Refresh now"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
           {canSwitchDepartment && (
             <select
               value={selectedDept}

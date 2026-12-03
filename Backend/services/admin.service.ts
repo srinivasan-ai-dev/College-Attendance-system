@@ -280,6 +280,18 @@ export const adminService = {
       throw new ServiceError("Department is required for STAFF role", 400);
     }
 
+    if (input.role === "DEAN") {
+      const existingDeanCount = await prisma.user.count({
+        where: { role: Role.DEAN },
+      });
+      if (existingDeanCount >= 1) {
+        throw new ServiceError(
+          "Only 1 Dean account is allowed. Delete or reset the existing Dean account first.",
+          409
+        );
+      }
+    }
+
     const existing = await prisma.user.findUnique({ where: { username } });
     if (existing) {
       throw new ServiceError("Username already exists", 409);

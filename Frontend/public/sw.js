@@ -1,5 +1,12 @@
-const CACHE_NAME = "gatepass-au-v2";
-const APP_SHELL = ["/scan", "/login", "/manifest.json", "/logo.jpg"];
+const CACHE_NAME = "gatepass-au-v3";
+const APP_SHELL = [
+  "/login",
+  "/manifest.json",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/apple-touch-icon.png",
+  "/logo.jpg",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -24,17 +31,23 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
-  if (url.pathname.startsWith("/api/")) return;
+  if (url.pathname.startsWith("/api/") || url.origin !== self.location.origin) {
+    return;
+  }
 
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (response.ok && url.origin === self.location.origin) {
+        if (response.ok && response.type === "basic") {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         }
         return response;
       })
-      .catch(() => caches.match(request).then((cached) => cached || caches.match("/scan")))
+      .catch(() =>
+        caches
+          .match(request)
+          .then((cached) => cached || caches.match("/scan") || caches.match("/login"))
+      )
   );
 });

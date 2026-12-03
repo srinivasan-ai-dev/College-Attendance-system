@@ -9,6 +9,7 @@ import {
   ArrowUpDown,
   Trash2,
   UserPlus,
+  RefreshCw,
 } from "lucide-react";
 import { formatYearLabel, getISTParts } from "@backend/shared/auParser";
 import { downloadCsv, excelText } from "@/lib/csvExport";
@@ -56,32 +57,51 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
-  const fetchReport = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({
-        range,
-        department,
-        year,
-        sort: sortBy,
-        ...(unregisteredOnly ? { unregistered: "true" } : {}),
-      });
-      const res = await fetch(`/api/attendance?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setEntries(data.entries || []);
-        setDeptCounts(data.deptCounts || {});
-        setKpis(
-          data.kpis || { totalEntries: 0, repeatOffenders: 0, avgMinutesLate: 0 }
-        );
+  const fetchReport = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const params = new URLSearchParams({
+          range,
+          department,
+          year,
+          sort: sortBy,
+          ...(unregisteredOnly ? { unregistered: "true" } : {}),
+        });
+        const res = await fetch(`/api/attendance?${params.toString()}`, {
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setEntries(data.entries || []);
+          setDeptCounts(data.deptCounts || {});
+          setKpis(
+            data.kpis || {
+              totalEntries: 0,
+              repeatOffenders: 0,
+              avgMinutesLate: 0,
+            }
+          );
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [range, department, year, sortBy, unregisteredOnly]);
+    },
+    [range, department, year, sortBy, unregisteredOnly]
+  );
 
   useEffect(() => {
-    fetchReport();
+    fetchReport(false);
+  }, [fetchReport]);
+
+  // Auto-refresh every 10 seconds while tab is active
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchReport(true);
+      }
+    }, 10000);
+    return () => clearInterval(interval);
   }, [fetchReport]);
 
   const flashStatus = (msg: string) => {
@@ -184,15 +204,30 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportMasterCsv}
-          disabled={entries.length === 0}
-          className="btn-black inline-flex h-10 items-center justify-center gap-2 px-4 text-xs"
-        >
-          <Download className="h-3.5 w-3.5" />
-          <span>Export Master CSV</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            Live · 10s
+          </span>
+          <button
+            type="button"
+            onClick={() => fetchReport(false)}
+            className="btn-white inline-flex h-10 items-center gap-1.5 px-3 text-xs"
+            title="Refresh now"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportMasterCsv}
+            disabled={entries.length === 0}
+            className="btn-black inline-flex h-10 items-center justify-center gap-2 px-4 text-xs"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Export Master CSV</span>
+          </button>
+        </div>
       </div>
 
       {statusMsg && (

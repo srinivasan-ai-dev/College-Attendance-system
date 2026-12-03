@@ -153,6 +153,7 @@ export function AdminPanelView({
     }
   }
   const deptOptions = Array.from(new Set(Object.values(activeDeptMap)));
+  const hasDean = users.some((u) => u.role === "DEAN");
 
   const showBanner = (type: "success" | "error", text: string) => {
     setBanner({ type, text });
@@ -885,7 +886,11 @@ export function AdminPanelView({
               >
                 <option value="SECURITY">SECURITY (Gate Scanner)</option>
                 <option value="STAFF">STAFF (Department Late Comers)</option>
-                <option value="DEAN">DEAN (College-Wide View)</option>
+                <option value="DEAN" disabled={hasDean}>
+                  {hasDean
+                    ? "DEAN (1 Max — Already Assigned)"
+                    : "DEAN (College-Wide View — 1 Max)"}
+                </option>
                 <option value="SUPER_ADMIN">SUPER_ADMIN</option>
               </select>
             </div>

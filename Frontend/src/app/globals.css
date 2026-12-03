@@ -33,12 +33,14 @@
 
 #qr-reader-viewport video {
   width: 100% !important;
-  height: auto !important;
-  max-height: 360px;
+  height: 100% !important;
+  min-height: 280px;
+  max-height: 420px;
   object-fit: cover;
-  border-radius: 0.5rem;
+  border-radius: 0.75rem;
 }
 
-#qr-reader-viewport img {
+#qr-reader-viewport img,
+#qr-reader-viewport > div > img {
   display: none !important;
 }
