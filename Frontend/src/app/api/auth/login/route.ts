@@ -18,7 +18,7 @@ export async function POST(request: NextRequest) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
         cache: "no-store",
-        signal: AbortSignal.timeout(2500),
+        signal: AbortSignal.timeout(5000),
       });
       const data = await upstream.json();
       if (!upstream.ok) {

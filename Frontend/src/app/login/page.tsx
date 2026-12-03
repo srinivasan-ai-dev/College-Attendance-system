@@ -1,13 +1,11 @@
 "use client";
 
 import { useState, FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { Lock, User, ArrowRight, AlertCircle } from "lucide-react";
 import { Shell } from "@/features/shared/Shell";
 import { PasswordInput } from "@/features/shared/PasswordInput";
 
 export default function LoginPage() {
-  const router = useRouter();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -32,8 +30,8 @@ export default function LoginPage() {
         return;
       }
 
-      router.push(data.redirectTo || "/");
-      router.refresh();
+      // Full navigation ensures the fresh HttpOnly auth_token cookie is sent cleanly without router.refresh() race
+      window.location.assign(data.redirectTo || "/");
     } catch {
       setError("Network error. Please check your connection.");
       setLoading(false);

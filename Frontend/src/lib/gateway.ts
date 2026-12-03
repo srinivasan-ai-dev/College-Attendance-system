@@ -112,7 +112,7 @@ export async function callService<T>(
             ? undefined
             : JSON.stringify(options.body),
         cache: "no-store",
-        signal: AbortSignal.timeout(2500),
+        signal: AbortSignal.timeout(5000),
       });
 
       const text = await res.text();
