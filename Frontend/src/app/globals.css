@@ -19,7 +19,7 @@
   }
 
   .bw-input {
-    @apply rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#09090B] placeholder:text-[#71717A]/60 transition-all duration-150 ease-out focus:border-[#09090B] focus:bg-[#FFFFFF] focus:outline-none focus:ring-2 focus:ring-[#09090B]/10;
+    @apply rounded-lg border border-[#D4D4D8] bg-[#FAFAFA] text-[#09090B] placeholder:text-[#52525B]/80 transition-all duration-150 ease-out focus:border-[#09090B] focus:bg-[#FFFFFF] focus:outline-none focus:ring-2 focus:ring-[#09090B]/10;
   }
 
   .btn-black {

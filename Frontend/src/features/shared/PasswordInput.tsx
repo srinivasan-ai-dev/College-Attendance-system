@@ -31,7 +31,7 @@ export function PasswordInput({
   return (
     <div className="relative">
       {leftIcon && (
-        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#71717A]">
+        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#3F3F46]">
           {leftIcon}
         </span>
       )}
@@ -50,7 +50,7 @@ export function PasswordInput({
         type="button"
         onClick={() => setVisible((v) => !v)}
         aria-label={visible ? "Hide password" : "Show password"}
-        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#71717A] transition-colors hover:text-[#09090B]"
+        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#3F3F46] transition-colors hover:text-[#09090B]"
       >
         {visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
       </button>

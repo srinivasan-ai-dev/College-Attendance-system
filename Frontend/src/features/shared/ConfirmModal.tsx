@@ -40,7 +40,7 @@ export function ConfirmModal({
           </div>
           <div>
             <h3 className="text-sm font-semibold text-[#09090B]">{title}</h3>
-            <p className="mt-1 text-xs leading-relaxed text-[#71717A]">
+            <p className="mt-1 text-xs leading-relaxed text-[#3F3F46]">
               {description}
             </p>
           </div>

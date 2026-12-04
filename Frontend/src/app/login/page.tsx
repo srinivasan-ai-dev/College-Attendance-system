@@ -51,7 +51,7 @@ export default function LoginPage() {
             <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
               GatePass AU
             </h1>
-            <p className="mt-1 text-xs text-[#71717A]">
+            <p className="mt-1 text-xs text-[#3F3F46]">
               Anna University Regional Campus · Late Attendance
             </p>
           </div>
@@ -73,7 +73,7 @@ export default function LoginPage() {
                   Username
                 </label>
                 <div className="relative">
-                  <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
+                  <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#3F3F46]" />
                   <input
                     id="username"
                     type="text"
@@ -117,7 +117,7 @@ export default function LoginPage() {
             </form>
           </div>
 
-          <p className="mt-6 text-center text-[11px] text-[#71717A]">
+          <p className="mt-6 text-center text-xs text-[#3F3F46]">
             Authorized college personnel only.
           </p>
         </div>

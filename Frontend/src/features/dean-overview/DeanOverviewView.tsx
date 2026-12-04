@@ -199,16 +199,12 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
           <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
             College-Wide Late Attendance Overview
           </h1>
-          <p className="mt-0.5 text-xs text-[#71717A]">
+          <p className="mt-1 text-sm text-[#3F3F46]">
             Executive summary across all departments
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            Live · 10s
-          </span>
           <button
             type="button"
             onClick={() => fetchReport(false)}
@@ -240,45 +236,45 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="bw-card p-4 flex items-center justify-between">
           <div>
-            <span className="text-xs font-medium text-[#71717A]">
+            <span className="text-xs font-medium text-[#3F3F46]">
               Total Late Entries
             </span>
             <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
               {kpis.totalEntries}
             </p>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
             <Users className="h-4 w-4" />
           </div>
         </div>
 
         <div className="bw-card p-4 flex items-center justify-between">
           <div>
-            <span className="text-xs font-medium text-[#71717A]">
+            <span className="text-xs font-medium text-[#3F3F46]">
               Repeat Offenders (≥ 3x)
             </span>
             <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
               {kpis.repeatOffenders}
             </p>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
             <AlertCircle className="h-4 w-4" />
           </div>
         </div>
 
         <div className="bw-card p-4 flex items-center justify-between">
           <div>
-            <span className="text-xs font-medium text-[#71717A]">
+            <span className="text-xs font-medium text-[#3F3F46]">
               Average Minutes Late
             </span>
             <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
               {kpis.avgMinutesLate}{" "}
-              <span className="text-xs font-sans font-normal text-[#71717A]">
+              <span className="text-xs font-sans font-normal text-[#3F3F46]">
                 mins
               </span>
             </p>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
             <Clock className="h-4 w-4" />
           </div>
         </div>
@@ -329,7 +325,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
                   range === key
                     ? "bg-[#09090B] text-white"
-                    : "text-[#71717A] hover:text-[#09090B]"
+                    : "text-[#3F3F46] hover:text-[#09090B]"
                 }`}
               >
                 {label}
@@ -370,7 +366,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
             className={`h-9 rounded-lg border px-3 text-xs font-medium transition-all ${
               unregisteredOnly
                 ? "border-amber-400 bg-amber-100 text-amber-900"
-                : "border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A] hover:text-[#09090B]"
+                : "border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46] hover:text-[#09090B]"
             }`}
           >
             Unregistered Only
@@ -384,7 +380,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
           }
           className="btn-white inline-flex h-9 items-center gap-1.5 self-start px-3 text-xs lg:self-auto"
         >
-          <ArrowUpDown className="h-3.5 w-3.5 text-[#71717A]" />
+          <ArrowUpDown className="h-3.5 w-3.5 text-[#3F3F46]" />
           <span>
             Sort:{" "}
             {sortBy === "recent" ? "Most Recent" : "Highest Repeat Offenders"}
@@ -395,9 +391,9 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
       {/* Data Table */}
       <div className="bw-card overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full text-left text-[13px]">
             <thead>
-              <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+              <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
                 <th className="px-4 py-3 font-medium">Date &amp; Time</th>
                 <th className="px-4 py-3 font-medium">Register No</th>
                 <th className="px-4 py-3 font-medium">Student Name</th>
@@ -412,7 +408,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                 <tr>
                   <td
                     colSpan={7}
-                    className="px-4 py-10 text-center text-xs text-[#71717A]"
+                    className="px-4 py-10 text-center text-xs text-[#3F3F46]"
                   >
                     Loading college-wide records...
                   </td>
@@ -421,7 +417,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                 <tr>
                   <td
                     colSpan={7}
-                    className="px-4 py-10 text-center text-xs text-[#71717A]"
+                    className="px-4 py-10 text-center text-xs text-[#3F3F46]"
                   >
                     No late entries found for the selected filters.
                   </td>
@@ -435,7 +431,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                       key={entry.id}
                       className="transition-colors hover:bg-[#FAFAFA]"
                     >
-                      <td className="whitespace-nowrap px-4 py-3 font-mono text-[#71717A]">
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-[#3F3F46]">
                         {entry.dateKey} ·{" "}
                         {getISTParts(new Date(entry.timestamp)).timeFormatted}
                       </td>
@@ -445,7 +441,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                       <td className="px-4 py-3 font-medium text-[#09090B]">
                         {isUnregistered ? (
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
                               UNREGISTERED
                             </span>
                             {role === "SUPER_ADMIN" && (
@@ -455,7 +451,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                                   setResolvingEntry(entry);
                                   setResolveName("");
                                 }}
-                                className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2 py-0.5 text-[11px] font-medium text-[#09090B] hover:bg-[#FAFAFA]"
+                                className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2 py-0.5 text-xs font-medium text-[#09090B] hover:bg-[#FAFAFA]"
                               >
                                 <UserPlus className="h-3 w-3" />
                                 <span>Add to DB</span>
@@ -476,7 +472,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                       <td className="whitespace-nowrap px-4 py-3 font-medium text-[#09090B]">
                         {entry.department}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-[#71717A]">
+                      <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
                         {formatYearLabel(entry.yearOfStudy)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">
@@ -512,7 +508,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
               <h3 className="text-sm font-semibold text-[#09090B]">
                 Add Student to Database
               </h3>
-              <p className="mt-1 text-xs text-[#71717A]">
+              <p className="mt-1 text-xs text-[#3F3F46]">
                 Register No:{" "}
                 <span className="font-mono font-medium text-[#09090B]">
                   {resolvingEntry.regNo}

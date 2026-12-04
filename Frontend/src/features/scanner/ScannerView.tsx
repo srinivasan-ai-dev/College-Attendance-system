@@ -73,23 +73,83 @@ const IDB_STUDENTS_KEY = "gatepass_students_v2";
 const IDB_QUEUE_KEY = "gatepass_offline_queue_v2";
 const IDB_CONFIG_KEY = "gatepass_config_v2";
 
-function playBeep(type: "success" | "duplicate" | "error") {
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
   try {
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.frequency.value =
-      type === "success" ? 880 : type === "duplicate" ? 520 : 260;
-    gain.gain.value = type === "error" ? 0.15 : 0.12;
-    osc.start();
-    osc.stop(ctx.currentTime + (type === "success" ? 0.12 : 0.22));
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+    if (sharedAudioCtx.state === "suspended") {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function playBeepAndBuzz(type: "success" | "duplicate" | "error") {
+  // Haptic vibration feedback (mobile)
+  try {
+    if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+      if (type === "success") {
+        navigator.vibrate(80); // Crisp short buzz on scan
+      } else if (type === "duplicate") {
+        navigator.vibrate([260, 80, 260]); // Longer distinct buzz when already logged
+      } else {
+        navigator.vibrate(320);
+      }
+    }
+  } catch {
+    // Ignore vibration errors
+  }
+
+  // Loud, clear Web Audio beep
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    if (type === "success") {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.setValueAtTime(1175, now + 0.08);
+      gain.gain.setValueAtTime(0.6, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.22);
+      osc.start(now);
+      osc.stop(now + 0.22);
+    } else if (type === "duplicate") {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sawtooth";
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.frequency.setValueAtTime(440, now);
+      osc.frequency.setValueAtTime(330, now + 0.14);
+      gain.gain.setValueAtTime(0.55, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.34);
+      osc.start(now);
+      osc.stop(now + 0.34);
+    } else {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sawtooth";
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.frequency.setValueAtTime(220, now);
+      gain.gain.setValueAtTime(0.6, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.32);
+      osc.start(now);
+      osc.stop(now + 0.32);
+    }
   } catch {
     // Ignore audio errors
   }
@@ -193,13 +253,18 @@ export function ScannerView({
 
   const showToast = useCallback((next: ToastState) => {
     setToast(next);
-    playBeep(next.type);
+    playBeepAndBuzz(next.type);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 3000);
   }, []);
 
   useEffect(() => {
     setIsOnline(navigator.onLine);
+    const unlockAudio = () => {
+      getAudioContext();
+    };
+    window.addEventListener("pointerdown", unlockAudio, { once: true });
+    return () => window.removeEventListener("pointerdown", unlockAudio);
   }, []);
 
   useEffect(() => {
@@ -634,11 +699,17 @@ export function ScannerView({
     [inspectTrackCapabilities, safelyStopScanner]
   );
 
+  const didAutoStartRef = useRef(false);
+
   useEffect(() => {
+    if (!didAutoStartRef.current) {
+      didAutoStartRef.current = true;
+      startCameraWithDevice();
+    }
     return () => {
       safelyStopScanner();
     };
-  }, [safelyStopScanner]);
+  }, [safelyStopScanner, startCameraWithDevice]);
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -690,19 +761,19 @@ export function ScannerView({
       {/* Compact Phone-First Status Bar */}
       <div className="bw-card grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-between p-3">
         <div className="flex items-center gap-1.5 text-xs font-mono font-medium text-[#09090B]">
-          <Clock className="h-3.5 w-3.5 text-[#71717A] shrink-0" />
+          <Clock className="h-3.5 w-3.5 text-[#3F3F46] shrink-0" />
           <span className="truncate">{istClock || "--:--:--"} IST</span>
         </div>
 
         <div className="flex items-center justify-end sm:justify-start">
-          <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-[11px] sm:text-xs font-mono font-medium text-[#09090B]">
+          <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-xs sm:text-xs font-mono font-medium text-[#09090B]">
             Cutoff: {formatCutoffDisplay(cutoffTime)}
           </span>
         </div>
 
         <div className="flex items-center gap-1.5">
           {isOnline ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
               <Wifi className="h-3 w-3" />
               <span>
                 Online
@@ -710,7 +781,7 @@ export function ScannerView({
               </span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
               <WifiOff className="h-3 w-3" />
               <span>Queued: {queuedCount}</span>
             </span>
@@ -721,7 +792,7 @@ export function ScannerView({
               type="button"
               onClick={flushOfflineQueue}
               disabled={isSyncing}
-              className="btn-white inline-flex h-6 items-center gap-1 px-2 text-[11px]"
+              className="btn-white inline-flex h-6 items-center gap-1 px-2 text-xs"
             >
               <RefreshCw
                 className={`h-3 w-3 ${isSyncing ? "animate-spin" : ""}`}
@@ -771,7 +842,7 @@ export function ScannerView({
               <h1 className="text-sm font-semibold text-[#09090B]">
                 QR ID Card Scanner
               </h1>
-              <p className="truncate text-[11px] sm:text-xs text-[#71717A]">
+              <p className="truncate text-xs sm:text-xs text-[#3F3F46]">
                 HD continuous autofocus · works at distance
               </p>
             </div>
@@ -897,7 +968,7 @@ export function ScannerView({
                 <h2 className="text-sm font-semibold text-[#09090B]">
                   Manual Register Number
                 </h2>
-                <p className="text-[11px] sm:text-xs text-[#71717A]">
+                <p className="text-xs sm:text-xs text-[#3F3F46]">
                   For damaged QR or lost ID card
                 </p>
               </div>
@@ -920,7 +991,7 @@ export function ScannerView({
                   <span className="font-semibold text-[#09090B]">
                     {manualPreview.name}
                   </span>
-                  <span className="ml-2 font-mono text-[#71717A]">
+                  <span className="ml-2 font-mono text-[#3F3F46]">
                     {manualPreview.department}
                   </span>
                 </div>
@@ -936,7 +1007,7 @@ export function ScannerView({
             </form>
           </div>
 
-          <div className="mt-3 border-t border-[#E5E7EB] pt-2.5 text-[11px] text-[#71717A]">
+          <div className="mt-3 border-t border-[#E5E7EB] pt-2.5 text-xs text-[#3F3F46]">
             Offline cache:{" "}
             <span className="font-mono font-medium text-[#09090B]">
               {Object.keys(byRegNo).length}
@@ -953,7 +1024,7 @@ export function ScannerView({
             <h2 className="text-sm font-semibold text-[#09090B]">
               Today&apos;s Late Entries ({todayDateKey})
             </h2>
-            <p className="text-[11px] text-[#71717A]">
+            <p className="text-xs text-[#3F3F46]">
               Auto-resets daily at midnight IST
             </p>
           </div>
@@ -969,9 +1040,9 @@ export function ScannerView({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full text-left text-[13px]">
             <thead>
-              <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+              <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
                 <th className="px-3 sm:px-4 py-2.5 font-medium">Time</th>
                 <th className="px-3 sm:px-4 py-2.5 font-medium">Register No</th>
                 <th className="px-3 sm:px-4 py-2.5 font-medium">Name</th>
@@ -986,7 +1057,7 @@ export function ScannerView({
                 <tr>
                   <td
                     colSpan={5}
-                    className="px-4 py-8 text-center text-xs text-[#71717A]"
+                    className="px-4 py-8 text-center text-xs text-[#3F3F46]"
                   >
                     No late entries recorded today yet.
                   </td>
@@ -997,7 +1068,7 @@ export function ScannerView({
                     key={entry.id}
                     className="transition-colors hover:bg-[#FAFAFA]"
                   >
-                    <td className="whitespace-nowrap px-3 sm:px-4 py-2.5 font-mono text-[#71717A]">
+                    <td className="whitespace-nowrap px-3 sm:px-4 py-2.5 font-mono text-[#3F3F46]">
                       {getISTParts(new Date(entry.timestamp)).timeFormatted}
                     </td>
                     <td className="whitespace-nowrap px-3 sm:px-4 py-2.5 font-mono font-medium text-[#09090B]">
@@ -1005,14 +1076,14 @@ export function ScannerView({
                     </td>
                     <td className="px-3 sm:px-4 py-2.5 font-medium text-[#09090B]">
                       {entry.studentName === "UNREGISTERED" ? (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
                           UNREGISTERED
                         </span>
                       ) : (
                         entry.studentName
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-3 sm:px-4 py-2.5 text-[#71717A]">
+                    <td className="whitespace-nowrap px-3 sm:px-4 py-2.5 text-[#3F3F46]">
                       {entry.department} · {formatYearLabel(entry.yearOfStudy)}
                     </td>
                     <td className="whitespace-nowrap px-3 sm:px-4 py-2.5 text-right font-mono font-medium text-[#09090B]">

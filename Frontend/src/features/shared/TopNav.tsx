@@ -68,7 +68,7 @@ export function TopNav({
                   className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-all duration-150 ${
                     pathname === item.href
                       ? "bg-[#09090B] text-white"
-                      : "text-[#71717A] hover:text-[#09090B] hover:bg-[#FAFAFA]"
+                      : "text-[#3F3F46] hover:text-[#09090B] hover:bg-[#FAFAFA]"
                   }`}
                 >
                   {item.label}
@@ -80,8 +80,8 @@ export function TopNav({
 
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-[#FAFAFA] px-2.5 py-1 text-xs font-medium text-[#09090B]">
-            <ShieldCheck className="h-3.5 w-3.5 text-[#71717A]" />
-            <span className="hidden sm:inline text-[#71717A]">{username} ·</span>
+            <ShieldCheck className="h-3.5 w-3.5 text-[#3F3F46]" />
+            <span className="hidden sm:inline text-[#3F3F46]">{username} ·</span>
             <span>{roleLabel}</span>
           </span>
 
@@ -92,7 +92,7 @@ export function TopNav({
             className="btn-white inline-flex h-9 items-center gap-1.5 px-3 text-xs"
             title="Sign out"
           >
-            <LogOut className="h-3.5 w-3.5 text-[#71717A]" />
+            <LogOut className="h-3.5 w-3.5 text-[#3F3F46]" />
             <span className="hidden sm:inline">
               {loggingOut ? "Signing out..." : "Logout"}
             </span>
@@ -106,10 +106,10 @@ export function TopNav({
             <Link
               key={item.href}
               href={item.href}
-              className={`truncate text-center rounded-md py-1.5 text-[11px] font-medium transition-all duration-150 ${
+              className={`truncate text-center rounded-md py-1.5 text-xs font-medium transition-all duration-150 ${
                 pathname === item.href
                   ? "bg-[#09090B] text-white"
-                  : "text-[#71717A]"
+                  : "text-[#3F3F46]"
               }`}
             >
               {item.label}

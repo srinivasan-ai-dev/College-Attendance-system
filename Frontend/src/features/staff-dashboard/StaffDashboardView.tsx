@@ -119,16 +119,12 @@ export function StaffDashboardView({
           <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
             {selectedDept} Department — Late Comers
           </h1>
-          <p className="mt-0.5 text-xs text-[#71717A]">
+          <p className="mt-1 text-sm text-[#3F3F46]">
             Department-scoped late attendance overview &amp; reports
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            Live · 10s
-          </span>
           <button
             type="button"
             onClick={() => fetchReport(false)}
@@ -169,45 +165,45 @@ export function StaffDashboardView({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="bw-card p-4 flex items-center justify-between">
           <div>
-            <span className="text-xs font-medium text-[#71717A]">
+            <span className="text-xs font-medium text-[#3F3F46]">
               Total Late Entries
             </span>
             <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
               {kpis.totalEntries}
             </p>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
             <Users className="h-4 w-4" />
           </div>
         </div>
 
         <div className="bw-card p-4 flex items-center justify-between">
           <div>
-            <span className="text-xs font-medium text-[#71717A]">
+            <span className="text-xs font-medium text-[#3F3F46]">
               Repeat Offenders (≥ 3x)
             </span>
             <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
               {kpis.repeatOffenders}
             </p>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
             <AlertCircle className="h-4 w-4" />
           </div>
         </div>
 
         <div className="bw-card p-4 flex items-center justify-between">
           <div>
-            <span className="text-xs font-medium text-[#71717A]">
+            <span className="text-xs font-medium text-[#3F3F46]">
               Average Minutes Late
             </span>
             <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
               {kpis.avgMinutesLate}{" "}
-              <span className="text-xs font-sans font-normal text-[#71717A]">
+              <span className="text-xs font-sans font-normal text-[#3F3F46]">
                 mins
               </span>
             </p>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
             <Clock className="h-4 w-4" />
           </div>
         </div>
@@ -231,7 +227,7 @@ export function StaffDashboardView({
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
                   range === key
                     ? "bg-[#09090B] text-white shadow-sm"
-                    : "text-[#71717A] hover:text-[#09090B]"
+                    : "text-[#3F3F46] hover:text-[#09090B]"
                 }`}
               >
                 {label}
@@ -254,7 +250,7 @@ export function StaffDashboardView({
         </div>
 
         <div className="relative w-full md:w-72">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#71717A]" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#3F3F46]" />
           <input
             type="text"
             value={search}
@@ -266,7 +262,7 @@ export function StaffDashboardView({
             <button
               type="button"
               onClick={() => setSearch("")}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#71717A] hover:text-[#09090B]"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#3F3F46] hover:text-[#09090B]"
               aria-label="Clear search"
             >
               <X className="h-3.5 w-3.5" />
@@ -278,9 +274,9 @@ export function StaffDashboardView({
       {/* Data Table */}
       <div className="bw-card overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full text-left text-[13px]">
             <thead>
-              <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+              <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
                 <th className="px-4 py-3 font-medium">Date &amp; Time</th>
                 <th className="px-4 py-3 font-medium">Register No</th>
                 <th className="px-4 py-3 font-medium">Student Name</th>
@@ -295,7 +291,7 @@ export function StaffDashboardView({
                 <tr>
                   <td
                     colSpan={5}
-                    className="px-4 py-10 text-center text-xs text-[#71717A]"
+                    className="px-4 py-10 text-center text-xs text-[#3F3F46]"
                   >
                     Loading attendance records...
                   </td>
@@ -304,7 +300,7 @@ export function StaffDashboardView({
                 <tr>
                   <td
                     colSpan={5}
-                    className="px-4 py-10 text-center text-xs text-[#71717A]"
+                    className="px-4 py-10 text-center text-xs text-[#3F3F46]"
                   >
                     No late entries found for the selected filters.
                   </td>
@@ -315,7 +311,7 @@ export function StaffDashboardView({
                     key={entry.id}
                     className="transition-colors hover:bg-[#FAFAFA]"
                   >
-                    <td className="whitespace-nowrap px-4 py-3 font-mono text-[#71717A]">
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-[#3F3F46]">
                       {entry.dateKey} ·{" "}
                       {getISTParts(new Date(entry.timestamp)).timeFormatted}
                     </td>
@@ -324,7 +320,7 @@ export function StaffDashboardView({
                     </td>
                     <td className="px-4 py-3 font-medium text-[#09090B]">
                       {entry.studentName === "UNREGISTERED" ? (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
                           UNREGISTERED
                         </span>
                       ) : (
@@ -336,7 +332,7 @@ export function StaffDashboardView({
                         </span>
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-[#71717A]">
+                    <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
                       {formatYearLabel(entry.yearOfStudy)}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">

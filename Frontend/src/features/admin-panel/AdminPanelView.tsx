@@ -641,7 +641,7 @@ export function AdminPanelView({
           <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
             Super Admin Control Panel
           </h1>
-          <p className="mt-0.5 text-xs text-[#71717A]">
+          <p className="mt-0.5 text-xs text-[#3F3F46]">
             Full database control, student ingestion, staff accounts, and settings
           </p>
         </div>
@@ -684,7 +684,7 @@ export function AdminPanelView({
             className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-all ${
               activeTab === id
                 ? "bg-[#09090B] text-white"
-                : "text-[#71717A] hover:text-[#09090B]"
+                : "text-[#3F3F46] hover:text-[#09090B]"
             }`}
           >
             <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -706,7 +706,7 @@ export function AdminPanelView({
                   <h2 className="text-sm font-semibold text-[#09090B]">
                     Copy &amp; Paste from Excel (Name &amp; Register No)
                   </h2>
-                  <p className="text-xs text-[#71717A]">
+                  <p className="text-xs text-[#3F3F46]">
                     Select your 2 columns in Excel/Sheets and paste below
                   </p>
                 </div>
@@ -721,7 +721,7 @@ export function AdminPanelView({
               />
 
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[#71717A]">
+                <span className="text-xs text-[#3F3F46]">
                   Auto-detects Department &amp; Batch Year from 12-digit Reg No
                 </span>
                 <button
@@ -751,11 +751,11 @@ export function AdminPanelView({
                 dragActive ? "border-[#09090B] bg-[#FAFAFA]" : "border-[#E5E7EB]"
               }`}
             >
-              <Upload className="mb-3 h-8 w-8 text-[#71717A]" />
+              <Upload className="mb-3 h-8 w-8 text-[#3F3F46]" />
               <p className="text-sm font-medium text-[#09090B]">
                 Or drag &amp; drop CSV file
               </p>
-              <p className="mt-1 text-xs text-[#71717A]">
+              <p className="mt-1 text-xs text-[#3F3F46]">
                 Columns:{" "}
                 <code className="font-mono text-[#09090B]">reg_no,name</code>
               </p>
@@ -781,7 +781,7 @@ export function AdminPanelView({
                   <h2 className="text-sm font-semibold text-[#09090B]">
                     Preview (First 5 of {parsedRows.length} rows)
                   </h2>
-                  <p className="text-xs text-[#71717A]">
+                  <p className="text-xs text-[#3F3F46]">
                     Department &amp; Batch Year auto-detected
                   </p>
                 </div>
@@ -804,9 +804,9 @@ export function AdminPanelView({
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
+                <table className="w-full text-left text-[13px]">
                   <thead>
-                    <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+                    <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
                       <th className="px-4 py-2.5 font-medium">Register No</th>
                       <th className="px-4 py-2.5 font-medium">Name</th>
                       <th className="px-4 py-2.5 font-medium">Department</th>
@@ -926,9 +926,9 @@ export function AdminPanelView({
               </h2>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
                     <th className="px-4 py-2.5 font-medium">Username</th>
                     <th className="px-4 py-2.5 font-medium">Role</th>
                     <th className="px-4 py-2.5 font-medium">Department</th>
@@ -944,11 +944,11 @@ export function AdminPanelView({
                         {u.username}
                       </td>
                       <td className="px-4 py-3">
-                        <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-[11px] font-medium">
+                        <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-xs font-medium">
                           {u.role}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-[#71717A]">
+                      <td className="px-4 py-3 text-[#3F3F46]">
                         {u.department || "—"}
                       </td>
                       <td className="px-4 py-3 text-right">
@@ -965,14 +965,14 @@ export function AdminPanelView({
                             <button
                               type="button"
                               onClick={() => requestResetPassword(u)}
-                              className="btn-black h-8 px-2.5 text-[11px]"
+                              className="btn-black h-8 px-2.5 text-xs"
                             >
                               Save
                             </button>
                             <button
                               type="button"
                               onClick={() => setResetUserId(null)}
-                              className="h-8 px-1 text-[#71717A]"
+                              className="h-8 px-1 text-[#3F3F46]"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
@@ -985,7 +985,7 @@ export function AdminPanelView({
                                 setResetUserId(u.id);
                                 setResetPasswordVal("");
                               }}
-                              className="inline-flex items-center gap-1 text-[#71717A] hover:text-[#09090B]"
+                              className="inline-flex items-center gap-1 text-[#3F3F46] hover:text-[#09090B]"
                             >
                               <KeyRound className="h-3.5 w-3.5" />
                               <span>Reset</span>
@@ -1020,7 +1020,7 @@ export function AdminPanelView({
                 <h2 className="text-sm font-semibold text-[#09090B]">
                   Database Explorer (Filter Required)
                 </h2>
-                <p className="text-xs text-[#71717A]">
+                <p className="text-xs text-[#3F3F46]">
                   Inspect, edit, or delete records from any table by applying at
                   least one filter
                 </p>
@@ -1037,7 +1037,7 @@ export function AdminPanelView({
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
                   Table
                 </label>
                 <select
@@ -1060,7 +1060,7 @@ export function AdminPanelView({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
                   Department
                 </label>
                 <select
@@ -1078,7 +1078,7 @@ export function AdminPanelView({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
                   Batch Year
                 </label>
                 <input
@@ -1091,7 +1091,7 @@ export function AdminPanelView({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
                   Date (YYYY-MM-DD)
                 </label>
                 <input
@@ -1103,7 +1103,7 @@ export function AdminPanelView({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
                   Role (Users)
                 </label>
                 <select
@@ -1120,7 +1120,7 @@ export function AdminPanelView({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[#71717A]">
+                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
                   Search Keyword
                 </label>
                 <input
@@ -1140,9 +1140,9 @@ export function AdminPanelView({
 
           <div className="bw-card overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
                     {dbColumns.length === 0 ? (
                       <th className="px-4 py-3 font-medium">Results</th>
                     ) : (
@@ -1164,7 +1164,7 @@ export function AdminPanelView({
                 <tbody className="divide-y divide-[#E5E7EB]">
                   {dbRows.length === 0 ? (
                     <tr>
-                      <td className="px-4 py-10 text-center text-xs text-[#71717A]">
+                      <td className="px-4 py-10 text-center text-xs text-[#3F3F46]">
                         Select a table, apply at least one filter above, and
                         click &ldquo;Query Filtered Rows&rdquo;.
                       </td>
@@ -1189,7 +1189,7 @@ export function AdminPanelView({
                             return (
                               <td
                                 key={col}
-                                className="max-w-[260px] truncate px-4 py-2.5 font-mono text-[11px]"
+                                className="max-w-[260px] truncate px-4 py-2.5 font-mono text-xs"
                               >
                                 {editableField ? (
                                   <input
@@ -1243,7 +1243,7 @@ export function AdminPanelView({
                                         }
                                         setDbEditDraft(draft);
                                       }}
-                                      className="text-[#71717A] hover:text-[#09090B]"
+                                      className="text-[#3F3F46] hover:text-[#09090B]"
                                       title="Edit row"
                                     >
                                       <Pencil className="h-3.5 w-3.5" />
@@ -1286,7 +1286,7 @@ export function AdminPanelView({
                 <h2 className="text-sm font-semibold text-[#09090B]">
                   College Configuration
                 </h2>
-                <p className="mt-0.5 text-xs text-[#71717A]">
+                <p className="mt-0.5 text-xs text-[#3F3F46]">
                   Campus settings and Register No department codes
                 </p>
               </div>
@@ -1325,7 +1325,7 @@ export function AdminPanelView({
                 </label>
 
                 <div className="rounded-lg border border-[#E5E7EB] divide-y divide-[#E5E7EB] overflow-hidden">
-                  <div className="grid grid-cols-12 bg-[#FAFAFA] px-3 py-2 text-[11px] font-medium text-[#71717A]">
+                  <div className="grid grid-cols-12 bg-[#FAFAFA] px-3 py-2 text-xs font-medium text-[#3F3F46]">
                     <span className="col-span-4">3-Digit Code</span>
                     <span className="col-span-6">Department Name</span>
                     <span className="col-span-2 text-right">Remove</span>
@@ -1371,7 +1371,7 @@ export function AdminPanelView({
                               prev.filter((_, i) => i !== idx)
                             )
                           }
-                          className="rounded p-1 text-[#71717A] hover:text-red-600"
+                          className="rounded p-1 text-[#3F3F46] hover:text-red-600"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1423,7 +1423,7 @@ export function AdminPanelView({
                     Passed-Out Students (One-Click Batch Archive)
                   </h2>
                 </div>
-                <p className="text-xs leading-relaxed text-[#71717A]">
+                <p className="text-xs leading-relaxed text-[#3F3F46]">
                   Archive an entire passed-out batch into{" "}
                   <code className="font-mono text-[#09090B]">
                     GraduatedStudent
@@ -1433,7 +1433,7 @@ export function AdminPanelView({
 
                 <div className="space-y-2">
                   {activeBatches.length === 0 ? (
-                    <p className="text-xs text-[#71717A]">
+                    <p className="text-xs text-[#3F3F46]">
                       No active batches found.
                     </p>
                   ) : (
@@ -1446,7 +1446,7 @@ export function AdminPanelView({
                           <span className="font-mono text-xs font-semibold text-[#09090B]">
                             {b.batchYear} Batch
                           </span>
-                          <span className="ml-2 text-xs text-[#71717A]">
+                          <span className="ml-2 text-xs text-[#3F3F46]">
                             ({b.count} active)
                           </span>
                         </div>
@@ -1464,7 +1464,7 @@ export function AdminPanelView({
 
                 {graduatedBatches.length > 0 && (
                   <div className="pt-2 border-t border-[#E5E7EB] space-y-2">
-                    <span className="block text-[11px] font-medium text-[#71717A]">
+                    <span className="block text-xs font-medium text-[#3F3F46]">
                       Archived / Passed-Out Batches
                     </span>
                     {graduatedBatches.map((b) => (
@@ -1476,7 +1476,7 @@ export function AdminPanelView({
                           <span className="font-mono text-xs font-medium text-[#09090B]">
                             {b.batchYear} Batch
                           </span>
-                          <span className="ml-2 text-xs text-[#71717A]">
+                          <span className="ml-2 text-xs text-[#3F3F46]">
                             ({b.count} archived)
                           </span>
                         </div>
@@ -1498,7 +1498,7 @@ export function AdminPanelView({
                 <h2 className="text-sm font-semibold text-red-700">
                   Annual Archive &amp; Purge
                 </h2>
-                <p className="text-xs leading-relaxed text-[#71717A]">
+                <p className="text-xs leading-relaxed text-[#3F3F46]">
                   Permanently remove late attendance records older than 1 year
                   (365 days). Export your master CSV from Dean View first.
                 </p>
@@ -1522,9 +1522,9 @@ export function AdminPanelView({
               </h2>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#71717A]">
+                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
                     <th className="px-4 py-2.5 font-medium">Actor</th>
                     <th className="px-4 py-2.5 font-medium">Action</th>
                     <th className="px-4 py-2.5 font-medium">What Happened</th>
@@ -1536,7 +1536,7 @@ export function AdminPanelView({
                     <tr>
                       <td
                         colSpan={4}
-                        className="px-4 py-6 text-center text-xs text-[#71717A]"
+                        className="px-4 py-6 text-center text-xs text-[#3F3F46]"
                       >
                         No audit events recorded yet.
                       </td>
@@ -1547,7 +1547,7 @@ export function AdminPanelView({
                         <td className="whitespace-nowrap px-4 py-2.5 font-mono font-medium text-[#09090B]">
                           {log.actorUsername}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-[#71717A]">
+                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[#3F3F46]">
                           {log.action}
                         </td>
                         <td className="px-4 py-2.5 text-[#09090B]">
@@ -1556,7 +1556,7 @@ export function AdminPanelView({
                               log.targetId ? ` (${log.targetId})` : ""
                             }`}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#71717A]">
+                        <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#3F3F46]">
                           {new Date(log.createdAt).toLocaleString()}
                         </td>
                       </tr>
