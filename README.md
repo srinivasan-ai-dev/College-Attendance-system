@@ -75,7 +75,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **`SECURITY`** | `/scan` | QR camera scan, manual 12-digit register number entry, offline sync, Today's CSV |
 | **`STAFF`** | `/dashboard` | Department-locked view of late comers, repeat-offender KPIs, filtered CSV export |
-| **`DEAN`** | `/dean` | College-wide analytics, department breakdown pills, edit/delete attendance records |
+| **`DEAN`** | `/dean` | College-wide analytics, department breakdown pills, delete attendance records |
 | **`SUPER_ADMIN`** | `/admin`, `/dean`, `/dashboard`, `/scan` | Full access, bulk Excel/CSV import, user management, settings, resolve `UNREGISTERED` students |
 
 ---
