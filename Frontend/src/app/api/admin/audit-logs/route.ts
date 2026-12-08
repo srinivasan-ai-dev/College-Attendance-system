@@ -16,7 +16,7 @@ export async function GET(request: NextRequest) {
     },
     async () => ({
       status: 200,
-      data: { logs: await adminService.listAuditLogs(25) },
+      data: { logs: await adminService.listAuditLogs(auth.user.tenantId!, 30) },
     })
   );
 }

@@ -63,15 +63,12 @@ interface ToastState {
 }
 
 interface ScannerViewProps {
+  tenantId: string;
   username: string;
   cutoffTime: string;
   deptMap: Record<string, string>;
   initialTodayKey: string;
 }
-
-const IDB_STUDENTS_KEY = "gatepass_students_v2";
-const IDB_QUEUE_KEY = "gatepass_offline_queue_v2";
-const IDB_CONFIG_KEY = "gatepass_config_v2";
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -156,11 +153,15 @@ function playBeepAndBuzz(type: "success" | "duplicate" | "error") {
 }
 
 export function ScannerView({
+  tenantId,
   username,
   cutoffTime: initialCutoff,
   deptMap: initialDeptMap,
   initialTodayKey,
 }: ScannerViewProps) {
+  const idbStudentsKey = `gatepass_students_${tenantId}_v3`;
+  const idbQueueKey = `gatepass_offline_queue_${tenantId}_v3`;
+  const idbConfigKey = `gatepass_config_${tenantId}_v3`;
   const [istClock, setIstClock] = useState("");
   const [todayDateKey, setTodayDateKey] = useState(initialTodayKey);
   const [cutoffTime, setCutoffTime] = useState(initialCutoff);
@@ -295,14 +296,14 @@ export function ScannerView({
 
   const loadCacheAndToday = useCallback(async () => {
     try {
-      const cached = await get<Record<string, CachedStudent>>(IDB_STUDENTS_KEY);
+      const cached = await get<Record<string, CachedStudent>>(idbStudentsKey);
       if (cached) setByRegNo(cached);
-      const q = (await get<QueuedEntry[]>(IDB_QUEUE_KEY)) || [];
+      const q = (await get<QueuedEntry[]>(idbQueueKey)) || [];
       setQueuedCount(q.length);
       const cfg = await get<{
         cutoffTime: string;
         deptMap: Record<string, string>;
-      }>(IDB_CONFIG_KEY);
+      }>(idbConfigKey);
       if (cfg) {
         setCutoffTime(cfg.cutoffTime);
         setDeptMap(cfg.deptMap);
@@ -324,8 +325,8 @@ export function ScannerView({
         setByRegNo(map);
         if (cacheData.cutoffTime) setCutoffTime(cacheData.cutoffTime);
         if (cacheData.deptMap) setDeptMap(cacheData.deptMap);
-        await set(IDB_STUDENTS_KEY, map);
-        await set(IDB_CONFIG_KEY, {
+        await set(idbStudentsKey, map);
+        await set(idbConfigKey, {
           cutoffTime: cacheData.cutoffTime || initialCutoff,
           deptMap: cacheData.deptMap || initialDeptMap,
         });
@@ -337,11 +338,11 @@ export function ScannerView({
     } catch {
       // Offline fallback active
     }
-  }, [initialCutoff, initialDeptMap]);
+  }, [idbConfigKey, idbQueueKey, idbStudentsKey, initialCutoff, initialDeptMap]);
 
   const flushOfflineQueue = useCallback(async () => {
     if (!navigator.onLine || isSyncing) return;
-    const queue = (await get<QueuedEntry[]>(IDB_QUEUE_KEY)) || [];
+    const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
     if (queue.length === 0) {
       setQueuedCount(0);
       return;
@@ -355,7 +356,7 @@ export function ScannerView({
         body: JSON.stringify({ entries: queue }),
       });
       if (res.ok) {
-        await set(IDB_QUEUE_KEY, []);
+        await set(idbQueueKey, []);
         setQueuedCount(0);
         const todayRes = await fetch("/api/attendance?range=today");
         if (todayRes.ok) {
@@ -366,7 +367,7 @@ export function ScannerView({
     } finally {
       setIsSyncing(false);
     }
-  }, [isSyncing]);
+  }, [idbQueueKey, isSyncing]);
 
   useEffect(() => {
     loadCacheAndToday();
@@ -400,7 +401,7 @@ export function ScannerView({
       now: Date,
       dateKey: string
     ) => {
-      const queue = (await get<QueuedEntry[]>(IDB_QUEUE_KEY)) || [];
+      const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
       const dup = queue.find((q) => q.regNo === regNo && q.dateKey === dateKey);
       if (dup) {
         showToast({
@@ -422,7 +423,7 @@ export function ScannerView({
         minutesLate,
       };
       const nextQueue = [...queue, item];
-      await set(IDB_QUEUE_KEY, nextQueue);
+      await set(idbQueueKey, nextQueue);
       setQueuedCount(nextQueue.length);
 
       setEntries((prev) => [
@@ -441,7 +442,7 @@ export function ScannerView({
         )} • ${minutesLate} mins late (Queued)`,
       });
     },
-    [showToast, username]
+    [idbQueueKey, showToast, username]
   );
 
   const recordByRegNo = useCallback(

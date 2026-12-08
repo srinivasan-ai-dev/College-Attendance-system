@@ -19,8 +19,11 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const username = typeof body.username === "string" ? body.username : "";
     const password = typeof body.password === "string" ? body.password : "";
+    const tenantSlug =
+      typeof body.tenantSlug === "string" ? body.tenantSlug : "";
 
-    const rateKey = `${ip}:${username.trim().toLowerCase()}`;
+    const normalizedSlug = tenantSlug.trim().toLowerCase() || "auto";
+    const rateKey = `${ip}:${normalizedSlug}:${username.trim().toLowerCase()}`;
     const rate = await checkLoginRateLimit(rateKey);
     if (!rate.allowed) {
       return NextResponse.json(
@@ -42,7 +45,7 @@ export async function POST(request: NextRequest) {
       const upstream = await fetch(`${SERVICE_URLS.auth}/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username, password, tenantSlug }),
         cache: "no-store",
         signal: AbortSignal.timeout(5000),
       });
@@ -54,7 +57,7 @@ export async function POST(request: NextRequest) {
       result = data;
     } catch {
       try {
-        result = await authService.authenticate(username, password);
+        result = await authService.authenticate(username, password, tenantSlug);
       } catch (err) {
         if (err instanceof ServiceError && err.statusCode === 401) {
           await recordFailedLogin(rateKey);
@@ -79,7 +82,7 @@ export async function POST(request: NextRequest) {
       secure: isHttps,
       sameSite: "lax",
       path: "/",
-      maxAge: 60 * 60 * 24 * 30, // 30 days (720 hours)
+      maxAge: 60 * 60 * 24 * 30,
     });
 
     return response;

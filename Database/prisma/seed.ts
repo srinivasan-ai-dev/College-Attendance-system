@@ -80,42 +80,64 @@ const REAL_STUDENTS: Array<[string, string]> = [
 async function main() {
   await ensurePartitionedStudentTable(prisma);
 
-  for (const [code, name] of Object.entries(DEFAULT_DEPT_MAP)) {
-    await prisma.department.upsert({
-      where: { code },
-      update: { name },
-      create: { code, name, isActive: true },
-    });
-  }
-
-  await prisma.systemConfig.upsert({
-    where: { id: 1 },
-    update: { deptMapJson: DEFAULT_DEPT_MAP },
+  const defaultSlug = "au-tirunelveli";
+  const tenant = await prisma.tenant.upsert({
+    where: { slug: defaultSlug },
+    update: {},
     create: {
-      id: 1,
-      collegeName: "Anna University Regional Campus",
-      cutoffTime: "09:00",
+      slug: defaultSlug,
+      name: "Anna University Regional Campus Tirunelveli",
+      cutoffTime: "09:10",
       deptMapJson: DEFAULT_DEPT_MAP,
+      plan: "ENTERPRISE",
+      maxStudents: 50000,
+      maxUsers: 200,
+      isActive: true,
     },
   });
 
-  const passwordHash = await bcrypt.hash("Admin@123", 10);
+  for (const [code, name] of Object.entries(DEFAULT_DEPT_MAP)) {
+    await prisma.department.upsert({
+      where: { tenantId_code: { tenantId: tenant.id, code } },
+      update: { name },
+      create: { tenantId: tenant.id, code, name, isActive: true },
+    });
+  }
+
+  // Platform CEO account (tenantId: null)
+  const existingCeo = await prisma.user.findFirst({
+    where: { role: Role.CEO, username: "ceo" },
+  });
+  if (!existingCeo) {
+    const ceoPass = process.env.CEO_DEFAULT_PASSWORD || "Ceo@2026";
+    const ceoHash = await bcrypt.hash(ceoPass, 10);
+    await prisma.user.create({
+      data: {
+        tenantId: null,
+        username: "ceo",
+        passwordHash: ceoHash,
+        role: Role.CEO,
+        department: null,
+      },
+    });
+  }
+
+  // Default college admin
+  const adminHash = await bcrypt.hash("Admin@123", 10);
   await prisma.user.upsert({
-    where: { username: "admin" },
-    update: {
-      passwordHash,
-      role: Role.SUPER_ADMIN,
-      department: null,
-    },
+    where: { tenantId_username: { tenantId: tenant.id, username: "admin" } },
+    update: {},
     create: {
+      tenantId: tenant.id,
       username: "admin",
-      passwordHash,
+      passwordHash: adminHash,
       role: Role.SUPER_ADMIN,
       department: null,
     },
   });
 
   const studentRows = REAL_STUDENTS.map(([regNo, name]) => ({
+    tenantId: tenant.id,
     regNo,
     name,
     department: "CSE",
@@ -128,7 +150,7 @@ async function main() {
   });
 
   console.log(
-    `Database seeded successfully (partitioned Student table, SystemConfig, admin user, and ${studentRows.length} real students).`
+    `Multi-tenant database seeded (CEO + tenant '${tenant.slug}' + ${studentRows.length} students).`
   );
 }
 

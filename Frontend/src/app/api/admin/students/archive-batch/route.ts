@@ -19,6 +19,7 @@ export async function POST(request: NextRequest) {
     async () => ({
       status: 200,
       data: await adminService.archiveGraduatedBatch(
+        auth.user.tenantId!,
         auth.user.username,
         Number(body.batchYear)
       ),

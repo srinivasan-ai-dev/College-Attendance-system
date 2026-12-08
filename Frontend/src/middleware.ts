@@ -33,8 +33,12 @@ export async function middleware(request: NextRequest) {
   const token = request.cookies.get(AUTH_COOKIE_NAME)?.value;
   const user = token ? await verifyAuthToken(token) : null;
 
-  // If already logged in and visiting /login, redirect straight to home screen
-  if (pathname === "/login" && user) {
+  // If already logged in and visiting /login (unless forced out via ?reason=...), redirect to home screen
+  if (
+    pathname === "/login" &&
+    user &&
+    !request.nextUrl.searchParams.has("reason")
+  ) {
     return NextResponse.redirect(
       new URL(getHomeRouteForRole(user.role), request.url)
     );

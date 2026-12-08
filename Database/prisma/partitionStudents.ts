@@ -4,7 +4,7 @@ const PARTITION_DEPARTMENTS = ["CSE", "ECE", "GEO", "AI", "MECH"];
 
 /**
  * Converts the flat "Student" table into a native PostgreSQL LIST-partitioned table
- * split by department (Student_CSE, Student_ECE, Student_GEO, Student_AI, Student_MECH, Student_OTHER).
+ * split by department with multi-tenant composite PK ("tenantId", "regNo", "department").
  * Idempotent: safe to run repeatedly.
  */
 export async function ensurePartitionedStudentTable(
@@ -25,11 +25,12 @@ export async function ensurePartitionedStudentTable(
 
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "Student_partitioned" (
+      "tenantId" TEXT NOT NULL REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE,
       "regNo" TEXT NOT NULL,
       "name" TEXT NOT NULL,
       "department" TEXT NOT NULL,
       "batchYear" INTEGER NOT NULL,
-      CONSTRAINT "Student_partitioned_pkey" PRIMARY KEY ("regNo", "department")
+      CONSTRAINT "Student_partitioned_pkey" PRIMARY KEY ("tenantId", "regNo", "department")
     ) PARTITION BY LIST ("department");
   `);
 
@@ -48,13 +49,18 @@ export async function ensurePartitionedStudentTable(
   `);
 
   await prisma.$executeRawUnsafe(`
-    CREATE INDEX IF NOT EXISTS "Student_partitioned_regNo_idx"
-    ON "Student_partitioned" ("regNo");
+    CREATE INDEX IF NOT EXISTS "Student_partitioned_tenantId_regNo_idx"
+    ON "Student_partitioned" ("tenantId", "regNo");
   `);
 
   await prisma.$executeRawUnsafe(`
-    INSERT INTO "Student_partitioned" ("regNo", "name", "department", "batchYear")
-    SELECT "regNo", "name", "department", "batchYear" FROM "Student"
+    CREATE INDEX IF NOT EXISTS "Student_partitioned_tenantId_batchYear_idx"
+    ON "Student_partitioned" ("tenantId", "batchYear");
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    INSERT INTO "Student_partitioned" ("tenantId", "regNo", "name", "department", "batchYear")
+    SELECT "tenantId", "regNo", "name", "department", "batchYear" FROM "Student"
     ON CONFLICT DO NOTHING;
   `);
 
@@ -66,10 +72,13 @@ export async function ensurePartitionedStudentTable(
     `ALTER INDEX "Student_partitioned_pkey" RENAME TO "Student_pkey";`
   );
   await prisma.$executeRawUnsafe(
-    `ALTER INDEX "Student_partitioned_regNo_idx" RENAME TO "Student_regNo_idx";`
+    `ALTER INDEX "Student_partitioned_tenantId_regNo_idx" RENAME TO "Student_tenantId_regNo_idx";`
+  );
+  await prisma.$executeRawUnsafe(
+    `ALTER INDEX "Student_partitioned_tenantId_batchYear_idx" RENAME TO "Student_tenantId_batchYear_idx";`
   );
 
   console.log(
-    "Converted Student table into PostgreSQL LIST partitions by department."
+    "Converted Student table into multi-tenant PostgreSQL LIST partitions by department."
   );
 }

@@ -18,12 +18,16 @@ export async function POST(request: NextRequest) {
     },
     async () => ({
       status: 200,
-      data: await adminService.resolveUnregisteredStudent(auth.user.username, {
-        regNo: typeof body.regNo === "string" ? body.regNo : "",
-        name: typeof body.name === "string" ? body.name : "",
-        department:
-          typeof body.department === "string" ? body.department : undefined,
-      }),
+      data: await adminService.resolveUnregisteredStudent(
+        auth.user.tenantId!,
+        auth.user.username,
+        {
+          regNo: typeof body.regNo === "string" ? body.regNo : "",
+          name: typeof body.name === "string" ? body.name : "",
+          department:
+            typeof body.department === "string" ? body.department : undefined,
+        }
+      ),
     })
   );
 }

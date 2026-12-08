@@ -15,8 +15,10 @@ export default async function ScanPage() {
         role={user.role}
         department={user.department}
         collegeName={config.collegeName}
+        tenantSlug={config.slug}
       />
       <ScannerView
+        tenantId={user.tenantId}
         username={user.username}
         cutoffTime={config.cutoffTime}
         deptMap={config.deptMap}

@@ -13,12 +13,17 @@ export default async function AdminPage() {
         role={user.role}
         department={user.department}
         collegeName={config.collegeName}
+        tenantSlug={config.slug}
       />
       <AdminPanelView
         initialCollegeName={config.collegeName}
         initialCutoffTime={config.cutoffTime}
         initialDeptMap={config.deptMap}
         currentUsername={user.username}
+        tenantSlug={config.slug}
+        plan={config.plan}
+        maxStudents={config.maxStudents}
+        maxUsers={config.maxUsers}
       />
     </Shell>
   );

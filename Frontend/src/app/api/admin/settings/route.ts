@@ -19,11 +19,15 @@ export async function PUT(request: NextRequest) {
     async () => ({
       status: 200,
       data: {
-        config: await adminService.updateSettings(auth.user.username, {
-          collegeName: body.collegeName,
-          cutoffTime: body.cutoffTime,
-          deptMapJson: body.deptMapJson,
-        }),
+        config: await adminService.updateSettings(
+          auth.user.tenantId!,
+          auth.user.username,
+          {
+            collegeName: body.collegeName,
+            cutoffTime: body.cutoffTime,
+            deptMapJson: body.deptMapJson,
+          }
+        ),
       },
     })
   );
@@ -43,7 +47,10 @@ export async function DELETE(request: NextRequest) {
     },
     async () => ({
       status: 200,
-      data: await adminService.purgeOldRecords(auth.user.username),
+      data: await adminService.purgeOldRecords(
+        auth.user.tenantId!,
+        auth.user.username
+      ),
     })
   );
 }

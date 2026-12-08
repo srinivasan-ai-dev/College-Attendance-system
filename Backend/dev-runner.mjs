@@ -11,6 +11,7 @@ const processes = [
   { name: "scanner-service", cmd: "npx", args: ["tsx", "Backend/services/scanner-server.ts"] },
   { name: "analytics-service", cmd: "npx", args: ["tsx", "Backend/services/analytics-server.ts"] },
   { name: "admin-service", cmd: "npx", args: ["tsx", "Backend/services/admin-server.ts"] },
+  { name: "ceo-service", cmd: "npx", args: ["tsx", "Backend/services/ceo-server.ts"] },
   { name: "frontend-turbopack", cmd: "npx", args: ["next", "dev", "Frontend", "--turbopack"] },
 ];
 

@@ -14,6 +14,7 @@ export default async function DeanPage() {
         role={user.role}
         department={user.department}
         collegeName={config.collegeName}
+        tenantSlug={config.slug}
       />
       <DeanOverviewView
         departments={departments}

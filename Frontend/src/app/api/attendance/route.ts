@@ -55,6 +55,7 @@ export async function POST(request: NextRequest) {
       status: 201,
       data: {
         entry: await scannerService.recordLateEntry(
+          auth.user.tenantId!,
           typeof body.regNo === "string" ? body.regNo : "",
           auth.user.username,
           typeof body.timestamp === "string" ? body.timestamp : undefined
@@ -64,9 +65,6 @@ export async function POST(request: NextRequest) {
   );
 }
 
-/**
- * Only SUPER_ADMIN can edit LateEntry records via /api/admin/db; kept strict here too.
- */
 export async function PATCH(request: NextRequest) {
   const auth = await requireApiAuth(request, ["SUPER_ADMIN"]);
   if ("error" in auth) return auth.error;
@@ -100,9 +98,6 @@ export async function PATCH(request: NextRequest) {
   );
 }
 
-/**
- * Only DEAN and SUPER_ADMIN can delete LateEntry records.
- */
 export async function DELETE(request: NextRequest) {
   const auth = await requireApiAuth(request, ["DEAN", "SUPER_ADMIN"]);
   if ("error" in auth) return auth.error;

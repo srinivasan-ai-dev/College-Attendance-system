@@ -1,4 +1,4 @@
-import { prisma } from "../../Database/client";
+import { getTenantDb } from "../../Database/client";
 import { getISTParts } from "../shared/auParser";
 import type { AuthUser } from "../shared/authMiddleware";
 import { ServiceError } from "../shared/httpServer";
@@ -23,8 +23,18 @@ function getStartDateKey(range: string): string {
   return getISTParts(now).dateKey;
 }
 
+function requireTenantId(user: AuthUser): string {
+  if (!user.tenantId || user.role === "CEO") {
+    throw new ServiceError("Tenant-scoped role required", 403);
+  }
+  return user.tenantId;
+}
+
 export const analyticsService = {
   async getAttendanceReport(user: AuthUser, filters: ReportFilters) {
+    const tenantId = requireTenantId(user);
+    const db = getTenantDb(tenantId);
+
     const startDateKey = getStartDateKey(filters.range);
     const todayDateKey = getISTParts().dateKey;
 
@@ -62,12 +72,12 @@ export const analyticsService = {
     }
 
     const [rawEntries, allDeptEntries] = await Promise.all([
-      prisma.lateEntry.findMany({
+      db.lateEntry.findMany({
         where,
         orderBy: { timestamp: "desc" },
       }),
       user.role === "DEAN" || user.role === "SUPER_ADMIN"
-        ? prisma.lateEntry.findMany({
+        ? db.lateEntry.findMany({
             where: {
               dateKey:
                 filters.range === "today"
@@ -135,9 +145,6 @@ export const analyticsService = {
     };
   },
 
-  /**
-   * Only DEAN and SUPER_ADMIN can edit LateEntry records.
-   */
   async updateEntry(
     actor: AuthUser,
     input: {
@@ -148,7 +155,12 @@ export const analyticsService = {
       minutesLate?: number;
     }
   ) {
+    const tenantId = requireTenantId(actor);
+    const db = getTenantDb(tenantId);
     if (!input.id) throw new ServiceError("Entry id is required", 400);
+
+    const existing = await db.lateEntry.findFirst({ where: { id: input.id } });
+    if (!existing) throw new ServiceError("Late entry not found", 404);
 
     const data: {
       studentName?: string;
@@ -163,21 +175,26 @@ export const analyticsService = {
     if (typeof input.department === "string" && input.department.trim()) {
       data.department = input.department.trim().toUpperCase();
     }
-    if (typeof input.yearOfStudy === "number" && input.yearOfStudy >= 1 && input.yearOfStudy <= 4) {
+    if (
+      typeof input.yearOfStudy === "number" &&
+      input.yearOfStudy >= 1 &&
+      input.yearOfStudy <= 4
+    ) {
       data.yearOfStudy = input.yearOfStudy;
     }
     if (typeof input.minutesLate === "number" && input.minutesLate >= 0) {
       data.minutesLate = Math.round(input.minutesLate);
     }
 
-    const updated = await prisma.lateEntry.update({
+    const updated = await db.lateEntry.update({
       where: { id: input.id },
       data,
     });
 
-    await prisma.auditLog
+    await db.auditLog
       .create({
         data: {
+          tenantId,
           actorUsername: actor.username,
           action: "EDIT_LATE_ENTRY",
           targetType: "LateEntry",
@@ -195,17 +212,20 @@ export const analyticsService = {
     return { ...updated, timestamp: updated.timestamp.toISOString() };
   },
 
-  /**
-   * Only DEAN and SUPER_ADMIN can delete LateEntry records.
-   */
   async deleteEntry(actor: AuthUser, id: string) {
+    const tenantId = requireTenantId(actor);
+    const db = getTenantDb(tenantId);
     if (!id) throw new ServiceError("Entry id is required", 400);
 
-    const deleted = await prisma.lateEntry.delete({ where: { id } });
+    const existing = await db.lateEntry.findFirst({ where: { id } });
+    if (!existing) throw new ServiceError("Late entry not found", 404);
 
-    await prisma.auditLog
+    const deleted = await db.lateEntry.delete({ where: { id } });
+
+    await db.auditLog
       .create({
         data: {
+          tenantId,
           actorUsername: actor.username,
           action: "DELETE_LATE_ENTRY",
           targetType: "LateEntry",

@@ -38,7 +38,7 @@ interface RouteDef {
 async function resolveUser(
   headers: http.IncomingHttpHeaders
 ): Promise<AuthUser | null> {
-  // Prefer internal gateway JWT bearer token if present, or trusted header fallback
+  // Always prefer cryptographic JWT bearer verification
   const authHeader = headers["authorization"];
   if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
     const verified = await verifyAuthToken(authHeader.slice(7));
@@ -49,17 +49,35 @@ async function resolveUser(
   const username = headers["x-user-name"];
   const role = headers["x-user-role"];
   const department = headers["x-user-dept"];
+  const tenantIdHeader = headers["x-tenant-id"];
+  const tenantSlugHeader = headers["x-tenant-slug"];
 
   if (
     typeof userId === "string" &&
     typeof username === "string" &&
     typeof role === "string"
   ) {
+    const parsedRole = role as UserRole;
+    const tenantId =
+      typeof tenantIdHeader === "string" && tenantIdHeader.trim()
+        ? tenantIdHeader.trim()
+        : null;
+    const tenantSlug =
+      typeof tenantSlugHeader === "string" && tenantSlugHeader.trim()
+        ? tenantSlugHeader.trim()
+        : null;
+
+    if (parsedRole !== "CEO" && !tenantId) return null;
+    if (parsedRole === "CEO" && tenantId !== null) return null;
+
     return {
       userId,
       username,
-      role: role as UserRole,
-      department: typeof department === "string" && department ? department : null,
+      role: parsedRole,
+      department:
+        typeof department === "string" && department ? department : null,
+      tenantId,
+      tenantSlug,
     };
   }
   return null;
@@ -129,6 +147,9 @@ export function createMicroservice(serviceName: string, defaultPort: number) {
         if (!user) throw new ServiceError("Unauthorized", 401);
         if (!def.allowedRoles.includes(user.role)) {
           throw new ServiceError("Forbidden", 403);
+        }
+        if (user.role !== "CEO" && !user.tenantId) {
+          throw new ServiceError("Tenant context required", 403);
         }
       }
 

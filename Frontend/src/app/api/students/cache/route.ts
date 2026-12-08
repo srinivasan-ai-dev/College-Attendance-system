@@ -14,6 +14,9 @@ export async function GET(request: NextRequest) {
       user: auth.user,
       token: auth.token,
     },
-    async () => ({ status: 200, data: await scannerService.getStudentCache() })
+    async () => ({
+      status: 200,
+      data: await scannerService.getStudentCache(auth.user.tenantId!),
+    })
   );
 }

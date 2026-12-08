@@ -9,51 +9,99 @@ datasource db {
 }
 
 enum Role {
+  CEO
   SECURITY
   STAFF
   DEAN
   SUPER_ADMIN
 }
 
+model Tenant {
+  id          String    @id @default(uuid())
+  slug        String    @unique
+  name        String
+  cutoffTime  String    @default("09:00")
+  deptMapJson Json
+  plan        String    @default("STANDARD")
+  maxStudents Int       @default(10000)
+  maxUsers    Int       @default(50)
+  isActive    Boolean   @default(true)
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  users             User[]
+  departments       Department[]
+  students          Student[]
+  graduatedStudents GraduatedStudent[]
+  lateEntries       LateEntry[]
+  auditLogs         AuditLog[]
+
+  @@index([isActive])
+}
+
 model User {
   id           String   @id @default(uuid())
-  username     String   @unique
+  tenantId     String?
+  username     String
   passwordHash String
   role         Role
   department   String?
   createdAt    DateTime @default(now())
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, username])
+  @@index([tenantId])
+  @@index([username])
 }
 
 model Department {
-  code      String   @id
-  name      String   @unique
+  tenantId  String
+  code      String
+  name      String
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, code])
+  @@unique([tenantId, name])
+  @@index([tenantId])
 }
 
 model Student {
+  tenantId   String
   regNo      String
   name       String
   department String
   batchYear  Int
 
-  @@id([regNo, department])
-  @@index([regNo])
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, regNo, department])
+  @@index([tenantId, regNo])
+  @@index([tenantId, batchYear])
 }
 
 model GraduatedStudent {
-  regNo       String   @id
+  tenantId    String
+  regNo       String
   name        String
   department  String
   batchYear   Int
   graduatedAt DateTime @default(now())
 
-  @@index([department])
-  @@index([batchYear])
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, regNo])
+  @@index([tenantId, department])
+  @@index([tenantId, batchYear])
 }
 
 model LateEntry {
   id          String   @id @default(uuid())
+  tenantId    String
   regNo       String
   studentName String
   department  String
@@ -63,22 +111,18 @@ model LateEntry {
   minutesLate Int
   recordedBy  String
 
-  @@unique([regNo, dateKey])
-  @@index([regNo])
-  @@index([department])
-  @@index([timestamp])
-  @@index([dateKey])
-}
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
-model SystemConfig {
-  id          Int    @id @default(1)
-  collegeName String @default("Anna University Regional Campus")
-  cutoffTime  String @default("09:00")
-  deptMapJson Json
+  @@unique([tenantId, regNo, dateKey])
+  @@index([tenantId, dateKey])
+  @@index([tenantId, department, dateKey])
+  @@index([tenantId, regNo])
+  @@index([tenantId, timestamp])
 }
 
 model AuditLog {
   id            String   @id @default(uuid())
+  tenantId      String?
   actorUsername String
   action        String
   targetType    String
@@ -86,6 +130,9 @@ model AuditLog {
   details       Json?
   createdAt     DateTime @default(now())
 
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
   @@index([createdAt])
   @@index([actorUsername])
 }

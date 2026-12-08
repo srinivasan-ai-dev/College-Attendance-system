@@ -9,21 +9,22 @@ import {
   verifyAuthToken,
 } from "@backend/shared/authMiddleware";
 import { ServiceError } from "@backend/shared/httpServer";
-import { CachedSystemConfig, getSystemConfigCached } from "@db/client";
+import {
+  CachedTenantConfig,
+  getTenantConfigCached,
+  isTenantActive,
+} from "@db/client";
 
 export const SERVICE_URLS = {
   auth: process.env.AUTH_SERVICE_URL || "http://localhost:4001",
   scanner: process.env.SCANNER_SERVICE_URL || "http://localhost:4002",
   analytics: process.env.ANALYTICS_SERVICE_URL || "http://localhost:4003",
   admin: process.env.ADMIN_SERVICE_URL || "http://localhost:4004",
+  ceo: process.env.CEO_SERVICE_URL || "http://localhost:4005",
 };
 
-// Short circuit-breaker so offline microservice ports don't add latency
 const circuitDownUntil = new Map<string, number>();
 
-/**
- * DRY API Gateway auth + RBAC helper.
- */
 export async function requireApiAuth(
   request: NextRequest,
   allowedRoles?: UserRole[]
@@ -48,31 +49,69 @@ export async function requireApiAuth(
     };
   }
 
+  if (user.role !== "CEO") {
+    if (!user.tenantId) {
+      return {
+        error: NextResponse.json(
+          { error: "Missing college tenant scope" },
+          { status: 403 }
+        ),
+      };
+    }
+
+    const config = await getTenantConfigCached(user.tenantId);
+    if (!isTenantActive(config)) {
+      return {
+        error: NextResponse.json(
+          {
+            error:
+              "This college workspace is suspended or expired. Contact platform administrator.",
+          },
+          { status: 403 }
+        ),
+      };
+    }
+  }
+
   return { user, token };
 }
 
-/**
- * DRY Server Component page auth + RBAC + cached config helper.
- */
 export async function requirePageSession(
-  allowedRoles: UserRole[]
-): Promise<{ user: AuthUser; config: CachedSystemConfig }> {
+  allowedRoles: Array<Exclude<UserRole, "CEO">>
+): Promise<{ user: AuthUser & { tenantId: string }; config: CachedTenantConfig }> {
   const cookieStore = await cookies();
   const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
   if (!token) redirect("/login");
 
   const user = await verifyAuthToken(token);
-  if (!user || !hasRole(user, allowedRoles)) {
+  if (!user || !hasRole(user, allowedRoles) || !user.tenantId) {
     redirect("/login");
   }
 
-  const config = await getSystemConfigCached();
-  return { user, config };
+  const config = await getTenantConfigCached(user.tenantId);
+  if (!config || !isTenantActive(config)) {
+    redirect("/login?reason=suspended");
+  }
+
+  return {
+    user: user as AuthUser & { tenantId: string },
+    config,
+  };
 }
 
-/**
- * Calls the target microservice over HTTP with automatic fast-fallback.
- */
+export async function requireCeoSession(): Promise<{ user: AuthUser }> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
+  if (!token) redirect("/login");
+
+  const user = await verifyAuthToken(token);
+  if (!user || user.role !== "CEO" || user.tenantId !== null) {
+    redirect("/login");
+  }
+
+  return { user };
+}
+
 export async function callService<T>(
   options: {
     service: keyof typeof SERVICE_URLS;
@@ -101,6 +140,12 @@ export async function callService<T>(
       if (options.user.department) {
         headers["x-user-dept"] = options.user.department;
       }
+      if (options.user.tenantId) {
+        headers["x-tenant-id"] = options.user.tenantId;
+      }
+      if (options.user.tenantSlug) {
+        headers["x-tenant-slug"] = options.user.tenantSlug;
+      }
     }
 
     try {
@@ -119,7 +164,6 @@ export async function callService<T>(
       const data = text ? JSON.parse(text) : {};
       return NextResponse.json(data, { status: res.status });
     } catch {
-      // Back off for 5 seconds before retrying HTTP port
       circuitDownUntil.set(options.service, Date.now() + 5000);
     }
   }

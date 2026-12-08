@@ -1,26 +1,59 @@
 "use client";
 
-import { useState, FormEvent } from "react";
-import { Lock, User, ArrowRight, AlertCircle } from "lucide-react";
+import { useEffect, useState, FormEvent } from "react";
+import { Lock, User, ArrowRight, AlertCircle, Building2 } from "lucide-react";
 import { Shell } from "@/features/shared/Shell";
 import { PasswordInput } from "@/features/shared/PasswordInput";
 
+const LAST_COLLEGE_KEY = "gatepass_last_college_slug";
+
 export default function LoginPage() {
+  const [tenantSlug, setTenantSlug] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    const collegeParam = sp.get("college")?.trim().toLowerCase();
+    const reason = sp.get("reason");
+
+    if (collegeParam) {
+      setTenantSlug(collegeParam);
+    } else {
+      try {
+        const saved = window.localStorage.getItem(LAST_COLLEGE_KEY);
+        if (saved) setTenantSlug(saved);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    if (reason === "suspended") {
+      setError(
+        "Your college workspace has been suspended or expired. Contact your platform administrator."
+      );
+      fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    }
+  }, []);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
     setLoading(true);
 
+    const cleanedSlug = tenantSlug.trim().toLowerCase();
+
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: username.trim(), password }),
+        body: JSON.stringify({
+          tenantSlug: cleanedSlug,
+          username: username.trim(),
+          password,
+        }),
       });
 
       const data = await res.json();
@@ -30,7 +63,16 @@ export default function LoginPage() {
         return;
       }
 
-      // Full navigation ensures the fresh HttpOnly auth_token cookie is sent cleanly without router.refresh() race
+      try {
+        if (cleanedSlug && cleanedSlug !== "platform" && cleanedSlug !== "ceo") {
+          window.localStorage.setItem(LAST_COLLEGE_KEY, cleanedSlug);
+        } else if (data.user?.tenantSlug) {
+          window.localStorage.setItem(LAST_COLLEGE_KEY, data.user.tenantSlug);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
       window.location.assign(data.redirectTo || "/");
     } catch {
       setError("Network error. Please check your connection.");
@@ -41,7 +83,7 @@ export default function LoginPage() {
   return (
     <Shell>
       <main className="flex min-h-screen flex-col items-center justify-center px-4 py-8">
-        <div className="w-full max-w-[380px]">
+        <div className="w-full max-w-[390px]">
           <div className="mb-6 flex flex-col items-center text-center">
             <img
               src="/logo.jpg"
@@ -52,7 +94,7 @@ export default function LoginPage() {
               GatePass AU
             </h1>
             <p className="mt-1 text-xs text-[#3F3F46]">
-              Anna University Regional Campus · Late Attendance
+              Multi-Tenant Smart QR Late Attendance
             </p>
           </div>
 
@@ -64,6 +106,46 @@ export default function LoginPage() {
                   <span>{error}</span>
                 </div>
               )}
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label
+                    htmlFor="tenantSlug"
+                    className="block text-xs font-medium text-[#09090B]"
+                  >
+                    College Code
+                  </label>
+                  {tenantSlug && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTenantSlug("");
+                        try {
+                          window.localStorage.removeItem(LAST_COLLEGE_KEY);
+                        } catch {
+                          // Ignore
+                        }
+                      }}
+                      className="text-xs font-medium text-[#3F3F46] hover:text-[#09090B]"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <Building2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#3F3F46]" />
+                  <input
+                    id="tenantSlug"
+                    type="text"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    value={tenantSlug}
+                    onChange={(e) => setTenantSlug(e.target.value)}
+                    placeholder="e.g. au-tirunelveli (blank for CEO)"
+                    className="bw-input h-11 w-full pl-9 pr-3 font-mono text-xs"
+                  />
+                </div>
+              </div>
 
               <div>
                 <label
@@ -118,7 +200,7 @@ export default function LoginPage() {
           </div>
 
           <p className="mt-6 text-center text-xs text-[#3F3F46]">
-            Authorized college personnel only.
+            Strictly isolated campus workspaces · Authorized personnel only.
           </p>
         </div>
       </main>

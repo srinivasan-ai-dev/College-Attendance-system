@@ -1,9 +1,9 @@
 import bcrypt from "bcryptjs";
 import { Role } from "@prisma/client";
 import {
-  getSystemConfigCached,
-  invalidateSystemConfigCache,
-  prisma,
+  getTenantConfigCached,
+  getTenantDb,
+  invalidateTenantConfigCache,
 } from "../../Database/client";
 import { parseRegisterNumber } from "../shared/auParser";
 import { ServiceError } from "../shared/httpServer";
@@ -21,7 +21,7 @@ export type DbTableName =
   | "LateEntry"
   | "User"
   | "Department"
-  | "SystemConfig"
+  | "Tenant"
   | "AuditLog";
 
 export interface DbQueryParams {
@@ -33,7 +33,15 @@ export interface DbQueryParams {
   search?: string;
 }
 
+function assertTenantId(tenantId: string): string {
+  if (!tenantId || !tenantId.trim()) {
+    throw new ServiceError("Tenant context required", 403);
+  }
+  return tenantId;
+}
+
 async function writeAudit(
+  tenantId: string,
   actorUsername: string,
   action: string,
   targetType: string,
@@ -41,9 +49,11 @@ async function writeAudit(
   summary: string,
   extra?: Record<string, unknown>
 ) {
-  await prisma.auditLog
+  const db = getTenantDb(tenantId);
+  await db.auditLog
     .create({
       data: {
+        tenantId,
         actorUsername,
         action,
         targetType,
@@ -56,27 +66,64 @@ async function writeAudit(
 
 export const adminService = {
   async bulkImportStudents(
+    tenantId: string,
     students: StudentImportInput[],
     actorUsername: string
   ) {
-    const valid = students
-      .filter((s) => /^\d{12}$/.test(s.regNo) && s.name && s.department)
-      .map((s) => ({
-        regNo: s.regNo.trim(),
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+    const config = await getTenantConfigCached(tenantId);
+    if (!config) throw new ServiceError("College configuration not found", 404);
+
+    const validMap = new Map<
+      string,
+      { tenantId: string; regNo: string; name: string; department: string; batchYear: number }
+    >();
+    for (const s of students) {
+      if (!/^\d{12}$/.test(s.regNo) || !s.name || !s.department) continue;
+      const regNo = s.regNo.trim();
+      const department = s.department.trim().toUpperCase();
+      validMap.set(`${regNo}:${department}`, {
+        tenantId,
+        regNo,
         name: s.name.trim().toUpperCase(),
-        department: s.department.trim().toUpperCase(),
+        department,
         batchYear: Number(s.batchYear),
-      }));
+      });
+    }
+    const valid = Array.from(validMap.values());
 
     if (valid.length === 0) {
       throw new ServiceError("No valid student rows provided", 400);
+    }
+
+    // Enforce plan student quota cleanly accounting for existing duplicates
+    const [currentCount, existingMatches] = await Promise.all([
+      db.student.count(),
+      db.student.findMany({
+        where: { regNo: { in: valid.map((v) => v.regNo) } },
+        select: { regNo: true, department: true },
+      }),
+    ]);
+    const existingSet = new Set(
+      existingMatches.map((e) => `${e.regNo}:${e.department}`)
+    );
+    const newInsertsCount = valid.filter(
+      (v) => !existingSet.has(`${v.regNo}:${v.department}`)
+    ).length;
+
+    if (currentCount + newInsertsCount > config.maxStudents) {
+      throw new ServiceError(
+        `Student quota exceeded (${config.maxStudents} max on ${config.plan} plan; ${currentCount} already enrolled). Contact platform CEO to upgrade.`,
+        403
+      );
     }
 
     let importedCount = 0;
     const CHUNK_SIZE = 500;
     for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
       const chunk = valid.slice(i, i + CHUNK_SIZE);
-      const result = await prisma.student.createMany({
+      const result = await db.student.createMany({
         data: chunk,
         skipDuplicates: true,
       });
@@ -85,6 +132,7 @@ export const adminService = {
 
     const depts = Array.from(new Set(valid.map((s) => s.department))).join(", ");
     await writeAudit(
+      tenantId,
       actorUsername,
       "BULK_IMPORT_STUDENTS",
       "Student",
@@ -97,9 +145,13 @@ export const adminService = {
   },
 
   async resolveUnregisteredStudent(
+    tenantId: string,
     actorUsername: string,
     input: { regNo: string; name: string; department?: string }
   ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+
     const regNo = input.regNo.trim();
     const name = input.name.trim().toUpperCase();
     if (!/^\d{12}$/.test(regNo) || !name) {
@@ -109,7 +161,9 @@ export const adminService = {
       );
     }
 
-    const config = await getSystemConfigCached();
+    const config = await getTenantConfigCached(tenantId);
+    if (!config) throw new ServiceError("College configuration not found", 404);
+
     const parsed = parseRegisterNumber(regNo, config.deptMap);
     if (!parsed) {
       throw new ServiceError("Invalid 12-digit Register Number", 400);
@@ -119,19 +173,38 @@ export const adminService = {
       input.department?.trim().toUpperCase() || parsed.department;
     const batchYear = parsed.batchYear;
 
-    const [student, updatedEntries] = await prisma.$transaction([
-      prisma.student.upsert({
-        where: { regNo_department: { regNo, department } },
+    const existing = await db.student.findUnique({
+      where: {
+        tenantId_regNo_department: { tenantId, regNo, department },
+      },
+    });
+
+    if (!existing) {
+      const currentCount = await db.student.count();
+      if (currentCount >= config.maxStudents) {
+        throw new ServiceError(
+          `Student quota reached (${config.maxStudents} max on ${config.plan} plan). Contact platform CEO to upgrade.`,
+          403
+        );
+      }
+    }
+
+    const [student, updatedEntries] = await Promise.all([
+      db.student.upsert({
+        where: {
+          tenantId_regNo_department: { tenantId, regNo, department },
+        },
         update: { name, batchYear },
-        create: { regNo, name, department, batchYear },
+        create: { tenantId, regNo, name, department, batchYear },
       }),
-      prisma.lateEntry.updateMany({
+      db.lateEntry.updateMany({
         where: { regNo, studentName: "UNREGISTERED" },
         data: { studentName: name, department },
       }),
     ]);
 
     await writeAudit(
+      tenantId,
       actorUsername,
       "RESOLVE_UNREGISTERED",
       "Student",
@@ -143,14 +216,17 @@ export const adminService = {
     return { student, updatedEntriesCount: updatedEntries.count };
   },
 
-  async getBatchSummaries() {
+  async getBatchSummaries(tenantId: string) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+
     const [activeGroups, graduatedGroups] = await Promise.all([
-      prisma.student.groupBy({
+      db.student.groupBy({
         by: ["batchYear"],
         _count: { regNo: true },
         orderBy: { batchYear: "asc" },
       }),
-      prisma.graduatedStudent.groupBy({
+      db.graduatedStudent.groupBy({
         by: ["batchYear"],
         _count: { regNo: true },
         orderBy: { batchYear: "desc" },
@@ -169,30 +245,36 @@ export const adminService = {
     };
   },
 
-  async archiveGraduatedBatch(actorUsername: string, batchYear: number) {
+  async archiveGraduatedBatch(
+    tenantId: string,
+    actorUsername: string,
+    batchYear: number
+  ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
     if (!batchYear || batchYear < 2000 || batchYear > 2100) {
       throw new ServiceError("Valid batchYear is required", 400);
     }
 
-    const students = await prisma.student.findMany({ where: { batchYear } });
+    const students = await db.student.findMany({ where: { batchYear } });
     if (students.length === 0) {
       return { archivedCount: 0 };
     }
 
-    await prisma.$transaction([
-      prisma.graduatedStudent.createMany({
-        data: students.map((s) => ({
-          regNo: s.regNo,
-          name: s.name,
-          department: s.department,
-          batchYear: s.batchYear,
-        })),
-        skipDuplicates: true,
-      }),
-      prisma.student.deleteMany({ where: { batchYear } }),
-    ]);
+    await db.graduatedStudent.createMany({
+      data: students.map((s) => ({
+        tenantId,
+        regNo: s.regNo,
+        name: s.name,
+        department: s.department,
+        batchYear: s.batchYear,
+      })),
+      skipDuplicates: true,
+    });
+    await db.student.deleteMany({ where: { batchYear } });
 
     await writeAudit(
+      tenantId,
       actorUsername,
       "ARCHIVE_PASSED_OUT_BATCH",
       "GraduatedStudent",
@@ -204,32 +286,38 @@ export const adminService = {
     return { archivedCount: students.length };
   },
 
-  async restoreGraduatedBatch(actorUsername: string, batchYear: number) {
+  async restoreGraduatedBatch(
+    tenantId: string,
+    actorUsername: string,
+    batchYear: number
+  ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
     if (!batchYear || batchYear < 2000 || batchYear > 2100) {
       throw new ServiceError("Valid batchYear is required", 400);
     }
 
-    const graduated = await prisma.graduatedStudent.findMany({
+    const graduated = await db.graduatedStudent.findMany({
       where: { batchYear },
     });
     if (graduated.length === 0) {
       return { restoredCount: 0 };
     }
 
-    await prisma.$transaction([
-      prisma.student.createMany({
-        data: graduated.map((s) => ({
-          regNo: s.regNo,
-          name: s.name,
-          department: s.department,
-          batchYear: s.batchYear,
-        })),
-        skipDuplicates: true,
-      }),
-      prisma.graduatedStudent.deleteMany({ where: { batchYear } }),
-    ]);
+    await db.student.createMany({
+      data: graduated.map((s) => ({
+        tenantId,
+        regNo: s.regNo,
+        name: s.name,
+        department: s.department,
+        batchYear: s.batchYear,
+      })),
+      skipDuplicates: true,
+    });
+    await db.graduatedStudent.deleteMany({ where: { batchYear } });
 
     await writeAudit(
+      tenantId,
       actorUsername,
       "RESTORE_GRADUATED_BATCH",
       "Student",
@@ -241,8 +329,10 @@ export const adminService = {
     return { restoredCount: graduated.length };
   },
 
-  async listUsers() {
-    return prisma.user.findMany({
+  async listUsers(tenantId: string) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+    return db.user.findMany({
       select: {
         id: true,
         username: true,
@@ -255,6 +345,7 @@ export const adminService = {
   },
 
   async createUser(
+    tenantId: string,
     actorUsername: string,
     input: {
       username: string;
@@ -263,11 +354,31 @@ export const adminService = {
       department?: string | null;
     }
   ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+    const config = await getTenantConfigCached(tenantId);
+    if (!config) throw new ServiceError("College configuration not found", 404);
+
+    if (input.role === Role.CEO) {
+      throw new ServiceError(
+        "Platform CEO accounts cannot be created inside a college workspace",
+        403
+      );
+    }
+
     const username = input.username.trim();
     if (!username || input.password.length < 6) {
       throw new ServiceError(
         "Username and password (min 6 chars) are required",
         400
+      );
+    }
+
+    const currentUserCount = await db.user.count();
+    if (currentUserCount >= config.maxUsers) {
+      throw new ServiceError(
+        `User limit reached (${config.maxUsers} max on ${config.plan} plan). Contact platform CEO to upgrade.`,
+        403
       );
     }
 
@@ -281,25 +392,33 @@ export const adminService = {
     }
 
     if (input.role === "DEAN") {
-      const existingDeanCount = await prisma.user.count({
+      const existingDeanCount = await db.user.count({
         where: { role: Role.DEAN },
       });
       if (existingDeanCount >= 1) {
         throw new ServiceError(
-          "Only 1 Dean account is allowed. Delete or reset the existing Dean account first.",
+          "Only 1 Dean account is allowed per college. Delete or reset the existing Dean account first.",
           409
         );
       }
     }
 
-    const existing = await prisma.user.findUnique({ where: { username } });
+    const existing = await db.user.findUnique({
+      where: { tenantId_username: { tenantId, username } },
+    });
     if (existing) {
-      throw new ServiceError("Username already exists", 409);
+      throw new ServiceError("Username already exists in this college", 409);
     }
 
     const passwordHash = await bcrypt.hash(input.password, 10);
-    const created = await prisma.user.create({
-      data: { username, passwordHash, role: input.role, department },
+    const created = await db.user.create({
+      data: {
+        tenantId,
+        username,
+        passwordHash,
+        role: input.role,
+        department,
+      },
       select: {
         id: true,
         username: true,
@@ -310,6 +429,7 @@ export const adminService = {
     });
 
     await writeAudit(
+      tenantId,
       actorUsername,
       "CREATE_USER",
       "User",
@@ -324,10 +444,13 @@ export const adminService = {
   },
 
   async resetUserPassword(
+    tenantId: string,
     actorUsername: string,
     id: string,
     password: string
   ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
     if (!id || password.length < 6) {
       throw new ServiceError(
         "User id and password (min 6 chars) are required",
@@ -335,14 +458,18 @@ export const adminService = {
       );
     }
 
+    const targetExisting = await db.user.findFirst({ where: { id } });
+    if (!targetExisting) throw new ServiceError("User not found in college", 404);
+
     const passwordHash = await bcrypt.hash(password, 10);
-    const target = await prisma.user.update({
+    const target = await db.user.update({
       where: { id },
       data: { passwordHash },
       select: { username: true },
     });
 
     await writeAudit(
+      tenantId,
       actorUsername,
       "RESET_PASSWORD",
       "User",
@@ -351,17 +478,29 @@ export const adminService = {
     );
   },
 
-  async deleteUser(actorUsername: string, id: string, actingUserId: string) {
+  async deleteUser(
+    tenantId: string,
+    actorUsername: string,
+    id: string,
+    actingUserId: string
+  ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
     if (!id) throw new ServiceError("User id is required", 400);
     if (id === actingUserId) {
       throw new ServiceError("Cannot delete your own active account", 400);
     }
-    const deleted = await prisma.user.delete({
+
+    const targetExisting = await db.user.findFirst({ where: { id } });
+    if (!targetExisting) throw new ServiceError("User not found in college", 404);
+
+    const deleted = await db.user.delete({
       where: { id },
       select: { username: true, role: true },
     });
 
     await writeAudit(
+      tenantId,
       actorUsername,
       "DELETE_USER",
       "User",
@@ -371,6 +510,7 @@ export const adminService = {
   },
 
   async updateSettings(
+    tenantId: string,
     actorUsername: string,
     input: {
       collegeName?: string;
@@ -378,28 +518,27 @@ export const adminService = {
       deptMapJson?: Record<string, string>;
     }
   ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+    const current = await getTenantConfigCached(tenantId);
+    if (!current) throw new ServiceError("College configuration not found", 404);
+
     const collegeName =
       typeof input.collegeName === "string" && input.collegeName.trim()
         ? input.collegeName.trim()
-        : "Anna University Regional Campus";
+        : current.collegeName;
     const cutoffTime =
       typeof input.cutoffTime === "string" &&
       /^\d{2}:\d{2}$/.test(input.cutoffTime)
         ? input.cutoffTime
-        : "09:00";
+        : current.cutoffTime;
 
-    const updated = await prisma.systemConfig.upsert({
-      where: { id: 1 },
-      update: {
-        collegeName,
+    const updated = await db.tenant.update({
+      where: { id: tenantId },
+      data: {
+        name: collegeName,
         cutoffTime,
         ...(input.deptMapJson ? { deptMapJson: input.deptMapJson } : {}),
-      },
-      create: {
-        id: 1,
-        collegeName,
-        cutoffTime,
-        deptMapJson: input.deptMapJson || {},
       },
     });
 
@@ -407,10 +546,11 @@ export const adminService = {
       const entries = Object.entries(input.deptMapJson);
       for (const [code, name] of entries) {
         if (!code || !name) continue;
-        await prisma.department.upsert({
-          where: { code },
+        await db.department.upsert({
+          where: { tenantId_code: { tenantId, code } },
           update: { name: String(name).trim().toUpperCase(), isActive: true },
           create: {
+            tenantId,
             code,
             name: String(name).trim().toUpperCase(),
             isActive: true,
@@ -418,32 +558,42 @@ export const adminService = {
         });
       }
       const activeCodes = entries.map(([c]) => c);
-      await prisma.department.updateMany({
+      await db.department.updateMany({
         where: { code: { notIn: activeCodes } },
         data: { isActive: false },
       });
     }
 
-    invalidateSystemConfigCache();
+    invalidateTenantConfigCache(tenantId);
     await writeAudit(
+      tenantId,
       actorUsername,
       "UPDATE_SETTINGS",
-      "SystemConfig",
-      "1",
+      "Tenant",
+      updated.slug,
       `Updated college config: cutoff=${cutoffTime}, name='${collegeName}', departments=${Object.keys(
         input.deptMapJson || {}
       ).join("/")}`
     );
 
-    return updated;
+    return {
+      id: updated.id,
+      slug: updated.slug,
+      collegeName: updated.name,
+      cutoffTime: updated.cutoffTime,
+      deptMapJson: updated.deptMapJson,
+    };
   },
 
-  async purgeOldRecords(actorUsername: string) {
+  async purgeOldRecords(tenantId: string, actorUsername: string) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
     const oneYearAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
-    const result = await prisma.lateEntry.deleteMany({
+    const result = await db.lateEntry.deleteMany({
       where: { timestamp: { lt: oneYearAgo } },
     });
     await writeAudit(
+      tenantId,
       actorUsername,
       "PURGE_OLD_RECORDS",
       "LateEntry",
@@ -454,18 +604,22 @@ export const adminService = {
     return { deletedCount: result.count };
   },
 
-  async listAuditLogs(limit = 30) {
-    return prisma.auditLog.findMany({
+  async listAuditLogs(tenantId: string, limit = 30) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+    return db.auditLog.findMany({
       orderBy: { createdAt: "desc" },
       take: limit,
     });
   },
 
   /**
-   * Filter-only Super Admin Database Explorer across all 7 tables.
-   * Requires at least one active filter to prevent unfiltered full-DB dumps.
+   * Filter-only Super Admin Database Explorer strictly scoped to the caller's tenant.
    */
-  async queryDatabase(params: DbQueryParams) {
+  async queryDatabase(tenantId: string, params: DbQueryParams) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+
     const dept = params.department?.trim().toUpperCase();
     const batch = params.batchYear ? parseInt(params.batchYear, 10) : NaN;
     const dateKey = params.dateKey?.trim();
@@ -480,7 +634,7 @@ export const adminService = {
         search
     );
 
-    if (!hasAnyFilter) {
+    if (!hasAnyFilter && params.table !== "Tenant") {
       throw new ServiceError(
         "Apply at least one filter (Department, Batch Year, Date, Role, or Search) to inspect records",
         400
@@ -489,7 +643,7 @@ export const adminService = {
 
     switch (params.table) {
       case "Student": {
-        const rows = await prisma.student.findMany({
+        const rows = await db.student.findMany({
           where: {
             ...(dept && dept !== "ALL" ? { department: dept } : {}),
             ...(!Number.isNaN(batch) ? { batchYear: batch } : {}),
@@ -508,7 +662,7 @@ export const adminService = {
         return { rows };
       }
       case "GraduatedStudent": {
-        const rows = await prisma.graduatedStudent.findMany({
+        const rows = await db.graduatedStudent.findMany({
           where: {
             ...(dept && dept !== "ALL" ? { department: dept } : {}),
             ...(!Number.isNaN(batch) ? { batchYear: batch } : {}),
@@ -527,7 +681,7 @@ export const adminService = {
         return { rows };
       }
       case "LateEntry": {
-        const rows = await prisma.lateEntry.findMany({
+        const rows = await db.lateEntry.findMany({
           where: {
             ...(dept && dept !== "ALL" ? { department: dept } : {}),
             ...(dateKey ? { dateKey } : {}),
@@ -547,7 +701,7 @@ export const adminService = {
         return { rows };
       }
       case "User": {
-        const rows = await prisma.user.findMany({
+        const rows = await db.user.findMany({
           where: {
             ...(dept && dept !== "ALL" ? { department: dept } : {}),
             ...(role && role !== "ALL" ? { role: role as Role } : {}),
@@ -568,7 +722,7 @@ export const adminService = {
         return { rows };
       }
       case "Department": {
-        const rows = await prisma.department.findMany({
+        const rows = await db.department.findMany({
           where: {
             ...(dept && dept !== "ALL" ? { name: dept } : {}),
             ...(search
@@ -584,12 +738,29 @@ export const adminService = {
         });
         return { rows };
       }
-      case "SystemConfig": {
-        const rows = await prisma.systemConfig.findMany();
-        return { rows };
+      case "Tenant": {
+        const row = await db.tenant.findUnique({ where: { id: tenantId } });
+        return {
+          rows: row
+            ? [
+                {
+                  id: row.id,
+                  slug: row.slug,
+                  name: row.name,
+                  cutoffTime: row.cutoffTime,
+                  plan: row.plan,
+                  maxStudents: row.maxStudents,
+                  maxUsers: row.maxUsers,
+                  isActive: row.isActive,
+                  expiresAt: row.expiresAt,
+                  deptMapJson: row.deptMapJson,
+                },
+              ]
+            : [],
+        };
       }
       case "AuditLog": {
-        const rows = await prisma.auditLog.findMany({
+        const rows = await db.auditLog.findMany({
           where: {
             ...(search
               ? {
@@ -611,27 +782,34 @@ export const adminService = {
     }
   },
 
-  /**
-   * Super Admin direct record editing across DB tables.
-   */
   async updateDbRecord(
+    tenantId: string,
     actorUsername: string,
     table: DbTableName,
     payload: Record<string, unknown>
   ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+
     if (table === "Student") {
       const regNo = String(payload.regNo || "").trim();
       const department = String(payload.department || "").trim().toUpperCase();
       const name = String(payload.name || "").trim().toUpperCase();
       const batchYear = Number(payload.batchYear);
       if (!/^\d{12}$/.test(regNo) || !department || !name) {
-        throw new ServiceError("Valid regNo, department, and name required", 400);
+        throw new ServiceError(
+          "Valid regNo, department, and name required",
+          400
+        );
       }
-      const updated = await prisma.student.update({
-        where: { regNo_department: { regNo, department } },
+      const updated = await db.student.update({
+        where: {
+          tenantId_regNo_department: { tenantId, regNo, department },
+        },
         data: { name, ...(!Number.isNaN(batchYear) ? { batchYear } : {}) },
       });
       await writeAudit(
+        tenantId,
         actorUsername,
         "DB_UPDATE_STUDENT",
         "Student",
@@ -643,10 +821,17 @@ export const adminService = {
 
     if (table === "LateEntry") {
       const id = String(payload.id || "");
-      const studentName = String(payload.studentName || "").trim().toUpperCase();
-      const department = String(payload.department || "").trim().toUpperCase();
+      const existing = await db.lateEntry.findFirst({ where: { id } });
+      if (!existing) throw new ServiceError("Late entry not found", 404);
+
+      const studentName = String(payload.studentName || "")
+        .trim()
+        .toUpperCase();
+      const department = String(payload.department || "")
+        .trim()
+        .toUpperCase();
       const minutesLate = Number(payload.minutesLate);
-      const updated = await prisma.lateEntry.update({
+      const updated = await db.lateEntry.update({
         where: { id },
         data: {
           ...(studentName ? { studentName } : {}),
@@ -655,6 +840,7 @@ export const adminService = {
         },
       });
       await writeAudit(
+        tenantId,
         actorUsername,
         "DB_UPDATE_LATE_ENTRY",
         "LateEntry",
@@ -668,11 +854,12 @@ export const adminService = {
       const code = String(payload.code || "").trim();
       const name = String(payload.name || "").trim().toUpperCase();
       const isActive = Boolean(payload.isActive);
-      const updated = await prisma.department.update({
-        where: { code },
+      const updated = await db.department.update({
+        where: { tenantId_code: { tenantId, code } },
         data: { name, isActive },
       });
       await writeAudit(
+        tenantId,
         actorUsername,
         "DB_UPDATE_DEPARTMENT",
         "Department",
@@ -685,22 +872,26 @@ export const adminService = {
     throw new ServiceError(`Direct edit not supported for ${table}`, 400);
   },
 
-  /**
-   * Super Admin direct record deletion across DB tables.
-   */
   async deleteDbRecord(
+    tenantId: string,
     actorUsername: string,
     actingUserId: string,
     table: DbTableName,
     key: Record<string, string>
   ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+
     if (table === "Student") {
       const regNo = key.regNo || "";
       const department = key.department || "";
-      await prisma.student.delete({
-        where: { regNo_department: { regNo, department } },
+      await db.student.delete({
+        where: {
+          tenantId_regNo_department: { tenantId, regNo, department },
+        },
       });
       await writeAudit(
+        tenantId,
         actorUsername,
         "DB_DELETE_STUDENT",
         "Student",
@@ -712,8 +903,11 @@ export const adminService = {
 
     if (table === "GraduatedStudent") {
       const regNo = key.regNo || "";
-      await prisma.graduatedStudent.delete({ where: { regNo } });
+      await db.graduatedStudent.delete({
+        where: { tenantId_regNo: { tenantId, regNo } },
+      });
       await writeAudit(
+        tenantId,
         actorUsername,
         "DB_DELETE_GRADUATED",
         "GraduatedStudent",
@@ -725,8 +919,12 @@ export const adminService = {
 
     if (table === "LateEntry") {
       const id = key.id || "";
-      const del = await prisma.lateEntry.delete({ where: { id } });
+      const existing = await db.lateEntry.findFirst({ where: { id } });
+      if (!existing) throw new ServiceError("Late entry not found", 404);
+
+      const del = await db.lateEntry.delete({ where: { id } });
       await writeAudit(
+        tenantId,
         actorUsername,
         "DB_DELETE_LATE_ENTRY",
         "LateEntry",
@@ -737,14 +935,22 @@ export const adminService = {
     }
 
     if (table === "User") {
-      await adminService.deleteUser(actorUsername, key.id || "", actingUserId);
+      await adminService.deleteUser(
+        tenantId,
+        actorUsername,
+        key.id || "",
+        actingUserId
+      );
       return { ok: true };
     }
 
     if (table === "Department") {
       const code = key.code || "";
-      await prisma.department.delete({ where: { code } });
+      await db.department.delete({
+        where: { tenantId_code: { tenantId, code } },
+      });
       await writeAudit(
+        tenantId,
         actorUsername,
         "DB_DELETE_DEPARTMENT",
         "Department",

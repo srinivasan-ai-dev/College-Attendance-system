@@ -19,6 +19,7 @@ export async function POST(request: NextRequest) {
     async () => ({
       status: 200,
       data: await scannerService.syncOfflineEntries(
+        auth.user.tenantId!,
         body.entries || [],
         auth.user.username
       ),

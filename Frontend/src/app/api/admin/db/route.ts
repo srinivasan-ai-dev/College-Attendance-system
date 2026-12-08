@@ -17,7 +17,7 @@ export async function GET(request: NextRequest) {
     },
     async () => ({
       status: 200,
-      data: await adminService.queryDatabase({
+      data: await adminService.queryDatabase(auth.user.tenantId!, {
         table: (sp.get("table") || "Student") as DbTableName,
         department: sp.get("department") || undefined,
         batchYear: sp.get("batchYear") || undefined,
@@ -47,6 +47,7 @@ export async function PATCH(request: NextRequest) {
       status: 200,
       data: {
         row: await adminService.updateDbRecord(
+          auth.user.tenantId!,
           auth.user.username,
           body.table as DbTableName,
           (body.payload || {}) as Record<string, unknown>
@@ -73,6 +74,7 @@ export async function DELETE(request: NextRequest) {
     async () => ({
       status: 200,
       data: await adminService.deleteDbRecord(
+        auth.user.tenantId!,
         auth.user.username,
         auth.user.userId,
         body.table as DbTableName,

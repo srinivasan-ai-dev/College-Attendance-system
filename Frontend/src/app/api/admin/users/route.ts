@@ -15,7 +15,10 @@ export async function GET(request: NextRequest) {
       user: auth.user,
       token: auth.token,
     },
-    async () => ({ status: 200, data: { users: await adminService.listUsers() } })
+    async () => ({
+      status: 200,
+      data: { users: await adminService.listUsers(auth.user.tenantId!) },
+    })
   );
 }
 
@@ -36,13 +39,17 @@ export async function POST(request: NextRequest) {
     async () => ({
       status: 201,
       data: {
-        user: await adminService.createUser(auth.user.username, {
-          username: typeof body.username === "string" ? body.username : "",
-          password: typeof body.password === "string" ? body.password : "",
-          role: body.role as Role,
-          department:
-            typeof body.department === "string" ? body.department : null,
-        }),
+        user: await adminService.createUser(
+          auth.user.tenantId!,
+          auth.user.username,
+          {
+            username: typeof body.username === "string" ? body.username : "",
+            password: typeof body.password === "string" ? body.password : "",
+            role: body.role as Role,
+            department:
+              typeof body.department === "string" ? body.department : null,
+          }
+        ),
       },
     })
   );
@@ -64,6 +71,7 @@ export async function PATCH(request: NextRequest) {
     },
     async () => {
       await adminService.resetUserPassword(
+        auth.user.tenantId!,
         auth.user.username,
         typeof body.id === "string" ? body.id : "",
         typeof body.password === "string" ? body.password : ""
@@ -87,7 +95,12 @@ export async function DELETE(request: NextRequest) {
       token: auth.token,
     },
     async () => {
-      await adminService.deleteUser(auth.user.username, id, auth.user.userId);
+      await adminService.deleteUser(
+        auth.user.tenantId!,
+        auth.user.username,
+        id,
+        auth.user.userId
+      );
       return { status: 200, data: { ok: true } };
     }
   );

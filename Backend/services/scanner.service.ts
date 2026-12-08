@@ -1,4 +1,7 @@
-import { getSystemConfigCached, prisma } from "../../Database/client";
+import {
+  getTenantConfigCached,
+  getTenantDb,
+} from "../../Database/client";
 import {
   calculateMinutesLate,
   getISTParts,
@@ -17,9 +20,12 @@ export interface OfflineSyncInput {
 }
 
 export const scannerService = {
-  async getStudentCache() {
+  async getStudentCache(tenantId: string) {
+    if (!tenantId) throw new ServiceError("Tenant context required", 403);
+    const db = getTenantDb(tenantId);
+
     const [students, config] = await Promise.all([
-      prisma.student.findMany({
+      db.student.findMany({
         select: {
           regNo: true,
           name: true,
@@ -27,8 +33,10 @@ export const scannerService = {
           batchYear: true,
         },
       }),
-      getSystemConfigCached(),
+      getTenantConfigCached(tenantId),
     ]);
+
+    if (!config) throw new ServiceError("College configuration not found", 404);
 
     const studentMap: Record<
       string,
@@ -40,6 +48,8 @@ export const scannerService = {
     }
 
     return {
+      tenantId,
+      tenantSlug: config.slug,
       students: studentMap,
       cutoffTime: config.cutoffTime,
       deptMap: config.deptMap,
@@ -47,10 +57,14 @@ export const scannerService = {
   },
 
   async recordLateEntry(
+    tenantId: string,
     regNoRaw: string,
     recordedBy: string,
     timestampRaw?: string
   ) {
+    if (!tenantId) throw new ServiceError("Tenant context required", 403);
+    const db = getTenantDb(tenantId);
+
     const regNo = regNoRaw.trim();
     const scanDate = timestampRaw ? new Date(timestampRaw) : new Date();
 
@@ -60,8 +74,10 @@ export const scannerService = {
 
     const { dateKey } = getISTParts(scanDate);
 
-    const existing = await prisma.lateEntry.findUnique({
-      where: { regNo_dateKey: { regNo, dateKey } },
+    const existing = await db.lateEntry.findUnique({
+      where: {
+        tenantId_regNo_dateKey: { tenantId, regNo, dateKey },
+      },
     });
 
     if (existing) {
@@ -70,21 +86,31 @@ export const scannerService = {
       });
     }
 
-    const config = await getSystemConfigCached();
+    const config = await getTenantConfigCached(tenantId);
+    if (!config) throw new ServiceError("College configuration not found", 404);
+
     const parsed = parseRegisterNumber(regNo, config.deptMap, scanDate);
     if (!parsed) {
       throw new ServiceError("Could not parse Register Number", 400);
     }
 
-    // Query partitioned Student table with partition pruning on department
-    const student = await prisma.student.findUnique({
+    // Partition-pruned PK lookup first, fallback to tenant-indexed regNo lookup
+    let student = await db.student.findUnique({
       where: {
-        regNo_department: { regNo, department: parsed.department },
+        tenantId_regNo_department: {
+          tenantId,
+          regNo,
+          department: parsed.department,
+        },
       },
     });
+    if (!student) {
+      student = await db.student.findFirst({ where: { regNo } });
+    }
 
-    const entry = await prisma.lateEntry.create({
+    const entry = await db.lateEntry.create({
       data: {
+        tenantId,
         regNo,
         studentName: student?.name ?? "UNREGISTERED",
         department: student?.department ?? parsed.department,
@@ -102,14 +128,22 @@ export const scannerService = {
     };
   },
 
-  async syncOfflineEntries(entries: OfflineSyncInput[], recordedBy: string) {
+  async syncOfflineEntries(
+    tenantId: string,
+    entries: OfflineSyncInput[],
+    recordedBy: string
+  ) {
+    if (!tenantId) throw new ServiceError("Tenant context required", 403);
     if (!Array.isArray(entries) || entries.length === 0) {
       return { syncedCount: 0 };
     }
 
+    const db = getTenantDb(tenantId);
+
     const validData = entries
       .filter((e) => /^\d{12}$/.test(e.regNo) && e.dateKey && e.timestamp)
       .map((e) => ({
+        tenantId,
         regNo: e.regNo,
         studentName: e.studentName || "UNREGISTERED",
         department: e.department || "UNKNOWN",
@@ -120,7 +154,7 @@ export const scannerService = {
         recordedBy,
       }));
 
-    const result = await prisma.lateEntry.createMany({
+    const result = await db.lateEntry.createMany({
       data: validData,
       skipDuplicates: true,
     });

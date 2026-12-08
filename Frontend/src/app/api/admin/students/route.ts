@@ -19,6 +19,7 @@ export async function POST(request: NextRequest) {
     async () => ({
       status: 200,
       data: await adminService.bulkImportStudents(
+        auth.user.tenantId!,
         body.students || [],
         auth.user.username
       ),

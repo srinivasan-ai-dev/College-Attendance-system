@@ -19,6 +19,7 @@ import {
   Pencil,
   Check,
   Search,
+  Copy,
 } from "lucide-react";
 import {
   DEFAULT_DEPT_MAP,
@@ -69,7 +70,7 @@ type DbTableName =
   | "LateEntry"
   | "User"
   | "Department"
-  | "SystemConfig"
+  | "Tenant"
   | "AuditLog";
 
 interface AdminPanelViewProps {
@@ -77,6 +78,10 @@ interface AdminPanelViewProps {
   initialCutoffTime: string;
   initialDeptMap: Record<string, string>;
   currentUsername: string;
+  tenantSlug: string;
+  plan: string;
+  maxStudents: number;
+  maxUsers: number;
 }
 
 type AdminTab = "students" | "users" | "database" | "settings";
@@ -86,6 +91,10 @@ export function AdminPanelView({
   initialCutoffTime,
   initialDeptMap,
   currentUsername,
+  tenantSlug,
+  plan,
+  maxStudents,
+  maxUsers,
 }: AdminPanelViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>("students");
   const [banner, setBanner] = useState<{
@@ -636,20 +645,43 @@ export function AdminPanelView({
 
   return (
     <main className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 space-y-5">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
-            Super Admin Control Panel
+            College Admin Control Panel
           </h1>
           <p className="mt-0.5 text-xs text-[#3F3F46]">
-            Full database control, student ingestion, staff accounts, and settings
+            Isolated college workspace · Code:{" "}
+            <code className="font-mono font-semibold text-[#09090B]">
+              {tenantSlug}
+            </code>{" "}
+            · Plan:{" "}
+            <span className="font-semibold text-[#09090B]">{plan}</span>
           </p>
         </div>
-        {studentCount !== null && (
-          <span className="self-start rounded-full border border-[#E5E7EB] bg-white px-3 py-1 text-xs font-mono text-[#09090B]">
-            {studentCount} Active Students
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const url = `${window.location.origin}/login?college=${encodeURIComponent(
+                tenantSlug
+              )}`;
+              navigator.clipboard?.writeText(url).catch(() => {});
+              showBanner("success", `Copied college login link: ${url}`);
+            }}
+            className="btn-white inline-flex h-8 items-center gap-1.5 px-3 text-xs"
+            title="Copy direct college login link"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            <span>Copy Login Link</span>
+          </button>
+          {studentCount !== null && (
+            <span className="rounded-full border border-[#E5E7EB] bg-white px-3 py-1 text-xs font-mono text-[#09090B]">
+              {studentCount} / {maxStudents} Students · {users.length} /{" "}
+              {maxUsers} Users
+            </span>
+          )}
+        </div>
       </div>
 
       {banner && (
@@ -1055,7 +1087,7 @@ export function AdminPanelView({
                   <option value="User">User</option>
                   <option value="Department">Department</option>
                   <option value="AuditLog">AuditLog</option>
-                  <option value="SystemConfig">SystemConfig</option>
+                  <option value="Tenant">Tenant (This College)</option>
                 </select>
               </div>
 
