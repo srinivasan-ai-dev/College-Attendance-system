@@ -31,6 +31,7 @@ import {
   parseRegisterNumber,
 } from "@backend/shared/auParser";
 import { downloadCsv, excelText } from "@/lib/csvExport";
+import { ConfirmModal } from "@/features/shared/ConfirmModal";
 
 export interface CachedStudent {
   regNo: string;
@@ -210,9 +211,10 @@ export function ScannerView({
     "NO_ID_CARD"
   );
   const [submittingManual, setSubmittingManual] = useState(false);
-  const [switchingReasonId, setSwitchingReasonId] = useState<string | null>(
-    null
-  );
+  const [confirmReasonEntry, setConfirmReasonEntry] =
+    useState<TodayEntry | null>(null);
+  const [reasonBusy, setReasonBusy] = useState(false);
+  const entriesEpochRef = useRef(0);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -276,12 +278,17 @@ export function ScannerView({
     }
   }, []);
 
-  const showToast = useCallback((next: ToastState) => {
-    setToast(next);
-    playBeepAndBuzz(next.type);
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 3000);
-  }, []);
+  const showToast = useCallback(
+    (next: ToastState, options?: { silentAudio?: boolean }) => {
+      setToast(next);
+      if (!options?.silentAudio) {
+        playBeepAndBuzz(next.type);
+      }
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => setToast(null), 3000);
+    },
+    []
+  );
 
   useEffect(() => {
     setIsOnline(navigator.onLine);
@@ -318,6 +325,22 @@ export function ScannerView({
     return () => clearInterval(timer);
   }, []);
 
+  const refreshTodayEntries = useCallback(async () => {
+    if (!navigator.onLine) return;
+    const epochBefore = entriesEpochRef.current;
+    try {
+      const todayRes = await fetch("/api/attendance?range=today", {
+        cache: "no-store",
+      });
+      if (todayRes.ok && entriesEpochRef.current === epochBefore) {
+        const todayData = await todayRes.json();
+        setEntries(todayData.entries || []);
+      }
+    } catch {
+      // Offline fallback active
+    }
+  }, []);
+
   const loadCacheAndToday = useCallback(async () => {
     try {
       const cached = await get<Record<string, CachedStudent>>(idbStudentsKey);
@@ -338,10 +361,11 @@ export function ScannerView({
 
     if (!navigator.onLine) return;
 
+    const epochBefore = entriesEpochRef.current;
     try {
       const [cacheRes, todayRes] = await Promise.all([
-        fetch("/api/students/cache"),
-        fetch("/api/attendance?range=today"),
+        fetch("/api/students/cache", { cache: "no-store" }),
+        fetch("/api/attendance?range=today", { cache: "no-store" }),
       ]);
       if (cacheRes.ok) {
         const cacheData = await cacheRes.json();
@@ -355,7 +379,7 @@ export function ScannerView({
           deptMap: cacheData.deptMap || initialDeptMap,
         });
       }
-      if (todayRes.ok) {
+      if (todayRes.ok && entriesEpochRef.current === epochBefore) {
         const todayData = await todayRes.json();
         setEntries(todayData.entries || []);
       }
@@ -382,17 +406,14 @@ export function ScannerView({
       if (res.ok) {
         await set(idbQueueKey, []);
         setQueuedCount(0);
-        const todayRes = await fetch("/api/attendance?range=today");
-        if (todayRes.ok) {
-          const todayData = await todayRes.json();
-          setEntries(todayData.entries || []);
-        }
+        entriesEpochRef.current += 1;
+        await refreshTodayEntries();
         notifyAttendanceSync();
       }
     } finally {
       setIsSyncing(false);
     }
-  }, [idbQueueKey, isSyncing]);
+  }, [idbQueueKey, isSyncing, refreshTodayEntries]);
 
   useEffect(() => {
     loadCacheAndToday();
@@ -408,7 +429,7 @@ export function ScannerView({
     const onVisibility = () => {
       if (document.visibilityState === "visible" && navigator.onLine) {
         flushOfflineQueue();
-        loadCacheAndToday();
+        refreshTodayEntries();
       }
     };
 
@@ -416,13 +437,13 @@ export function ScannerView({
     window.addEventListener("offline", onOffline);
     document.addEventListener("visibilitychange", onVisibility);
 
-    // Real-time queue auto-sync every 5s + live directory/entries refresh every 10s
+    // Offline queue auto-sync every 5s; lightweight today's list refresh every 10s
     const syncTimer = setInterval(() => {
       if (navigator.onLine) flushOfflineQueue();
     }, 5000);
     const refreshTimer = setInterval(() => {
       if (document.visibilityState === "visible" && navigator.onLine) {
-        loadCacheAndToday();
+        refreshTodayEntries();
       }
     }, 10000);
 
@@ -433,7 +454,7 @@ export function ScannerView({
       clearInterval(syncTimer);
       clearInterval(refreshTimer);
     };
-  }, [flushOfflineQueue, loadCacheAndToday]);
+  }, [flushOfflineQueue, loadCacheAndToday, refreshTodayEntries]);
 
   const queueOffline = useCallback(
     async (
@@ -472,6 +493,7 @@ export function ScannerView({
       await set(idbQueueKey, nextQueue);
       setQueuedCount(nextQueue.length);
 
+      entriesEpochRef.current += 1;
       setEntries((prev) => [
         {
           id: `offline-${regNo}-${Date.now()}`,
@@ -570,6 +592,7 @@ export function ScannerView({
         }
 
         const created: TodayEntry = data.entry;
+        entriesEpochRef.current += 1;
         setEntries((prev) => [created, ...prev]);
         notifyAttendanceSync();
         showToast({
@@ -765,75 +788,109 @@ export function ScannerView({
     };
   }, [safelyStopScanner, startCameraWithDevice]);
 
-  const handleToggleEntryReason = useCallback(
-    async (entry: TodayEntry) => {
-      if (switchingReasonId) return;
-      const nextReason: "NO_ID_CARD" | "DAMAGED_QR" =
-        entry.entryReason === "NO_ID_CARD" ? "DAMAGED_QR" : "NO_ID_CARD";
+  const confirmSwitchEntryReason = useCallback(async () => {
+    if (!confirmReasonEntry || reasonBusy) return;
+    const entry = confirmReasonEntry;
+    const previousReason = entry.entryReason;
+    const nextReason: "NO_ID_CARD" | "DAMAGED_QR" =
+      entry.entryReason === "NO_ID_CARD" ? "DAMAGED_QR" : "NO_ID_CARD";
 
-      setSwitchingReasonId(entry.id);
-      setEntries((prev) =>
-        prev.map((item) =>
-          item.id === entry.id ? { ...item, entryReason: nextReason } : item
-        )
-      );
+    setReasonBusy(true);
+    entriesEpochRef.current += 1;
+    setEntries((prev) =>
+      prev.map((item) =>
+        item.id === entry.id ||
+        (item.regNo === entry.regNo && item.dateKey === entry.dateKey)
+          ? { ...item, entryReason: nextReason }
+          : item
+      )
+    );
 
-      // Update offline queue item too if it hasn't synced yet
-      try {
-        const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
-        let touched = false;
-        const updatedQueue = queue.map((q) => {
-          if (q.regNo === entry.regNo && q.dateKey === entry.dateKey) {
-            touched = true;
-            return { ...q, entryReason: nextReason };
-          }
-          return q;
-        });
-        if (touched) {
-          await set(idbQueueKey, updatedQueue);
+    // Keep offline queue aligned if this entry is still waiting to sync
+    try {
+      const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
+      let touched = false;
+      const updatedQueue = queue.map((q) => {
+        if (q.regNo === entry.regNo && q.dateKey === entry.dateKey) {
+          touched = true;
+          return { ...q, entryReason: nextReason };
         }
-      } catch {
-        // Ignore IDB errors
+        return q;
+      });
+      if (touched) {
+        await set(idbQueueKey, updatedQueue);
       }
+    } catch {
+      // Ignore IDB errors
+    }
 
-      try {
-        if (navigator.onLine) {
-          const res = await fetch("/api/attendance/reason", {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              id: entry.id,
-              regNo: entry.regNo,
-              dateKey: entry.dateKey,
-              entryReason: nextReason,
-            }),
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.entry) {
-              setEntries((prev) =>
-                prev.map((item) =>
-                  item.id === entry.id || item.regNo === data.entry.regNo
-                    ? data.entry
-                    : item
-                )
-              );
-            }
-            notifyAttendanceSync();
-          }
+    try {
+      if (navigator.onLine) {
+        const res = await fetch("/api/attendance/reason", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: entry.id,
+            regNo: entry.regNo,
+            dateKey: entry.dateKey,
+            entryReason: nextReason,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          // Revert cleanly on API error
+          entriesEpochRef.current += 1;
+          setEntries((prev) =>
+            prev.map((item) =>
+              item.id === entry.id ||
+              (item.regNo === entry.regNo && item.dateKey === entry.dateKey)
+                ? { ...item, entryReason: previousReason }
+                : item
+            )
+          );
+          showToast(
+            {
+              type: "error",
+              message: data.error || "Failed to update entry reason",
+            },
+            { silentAudio: true }
+          );
+          return;
         }
-        showToast({
+        if (data.entry) {
+          entriesEpochRef.current += 1;
+          setEntries((prev) =>
+            prev.map((item) =>
+              item.id === entry.id || item.regNo === data.entry.regNo
+                ? data.entry
+                : item
+            )
+          );
+        }
+        notifyAttendanceSync();
+      }
+      showToast(
+        {
           type: "success",
           message: `Updated ${entry.studentName} → ${formatEntryReason(
             nextReason
           )}`,
-        });
-      } finally {
-        setSwitchingReasonId(null);
-      }
-    },
-    [idbQueueKey, showToast, switchingReasonId]
-  );
+        },
+        { silentAudio: true }
+      );
+    } catch {
+      showToast(
+        {
+          type: "success",
+          message: `Updated offline queue → ${formatEntryReason(nextReason)}`,
+        },
+        { silentAudio: true }
+      );
+    } finally {
+      setReasonBusy(false);
+      setConfirmReasonEntry(null);
+    }
+  }, [confirmReasonEntry, idbQueueKey, reasonBusy, showToast]);
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1239,16 +1296,19 @@ export function ScannerView({
                         {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
                           <button
                             type="button"
-                            onClick={() => handleToggleEntryReason(entry)}
-                            disabled={switchingReasonId === entry.id}
-                            title="Tap to switch between No ID Card and Damaged QR"
-                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                            onClick={() => setConfirmReasonEntry(entry)}
+                            title="Tap to change reason (asks confirmation)"
+                            className={`inline-flex items-center gap-1 whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                               entry.entryReason === "NO_ID_CARD"
                                 ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
                                 : "border-[#D4D4D8] bg-[#FAFAFA] text-[#09090B] hover:bg-[#F4F4F5]"
                             }`}
                           >
-                            <span>{formatEntryReason(entry.entryReason)}</span>
+                            <span>
+                              {entry.entryReason === "DAMAGED_QR"
+                                ? "Damaged QR"
+                                : "No ID Card"}
+                            </span>
                             <ArrowLeftRight className="h-2.5 w-2.5 opacity-70" />
                           </button>
                         )}
@@ -1267,6 +1327,34 @@ export function ScannerView({
           </table>
         </div>
       </div>
+
+      <ConfirmModal
+        open={Boolean(confirmReasonEntry)}
+        title="Change Entry Reason?"
+        description={
+          confirmReasonEntry
+            ? `Switch manual entry reason for ${
+                confirmReasonEntry.studentName
+              } (${confirmReasonEntry.regNo}) from "${formatEntryReason(
+                confirmReasonEntry.entryReason
+              )}" to "${formatEntryReason(
+                confirmReasonEntry.entryReason === "NO_ID_CARD"
+                  ? "DAMAGED_QR"
+                  : "NO_ID_CARD"
+              )}"? This syncs everywhere immediately.`
+            : ""
+        }
+        confirmLabel={
+          confirmReasonEntry?.entryReason === "NO_ID_CARD"
+            ? "Switch to Damaged QR"
+            : "Switch to No ID Card"
+        }
+        loading={reasonBusy}
+        onCancel={() => {
+          if (!reasonBusy) setConfirmReasonEntry(null);
+        }}
+        onConfirm={confirmSwitchEntryReason}
+      />
     </div>
   );
 }
