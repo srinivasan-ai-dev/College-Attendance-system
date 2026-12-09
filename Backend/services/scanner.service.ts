@@ -183,4 +183,93 @@ export const scannerService = {
 
     return { syncedCount: result.count };
   },
+
+  async updateEntryReason(
+    tenantId: string,
+    actorUsername: string,
+    input: {
+      id?: string;
+      regNo?: string;
+      dateKey?: string;
+      entryReason: string;
+    }
+  ) {
+    if (!tenantId) throw new ServiceError("Campus session required", 403);
+    const reason = (input.entryReason || "").trim().toUpperCase();
+    if (reason !== "NO_ID_CARD" && reason !== "DAMAGED_QR") {
+      throw new ServiceError(
+        "Reason must be NO_ID_CARD or DAMAGED_QR",
+        400
+      );
+    }
+
+    const db = getTenantDb(tenantId);
+    const todayKey = getISTParts().dateKey;
+
+    let target = null;
+    if (input.id && !input.id.startsWith("offline-")) {
+      target = await db.lateEntry.findFirst({ where: { id: input.id } });
+    }
+    if (!target && input.regNo && /^\d{12}$/.test(input.regNo.trim())) {
+      const lookupDateKey = input.dateKey?.trim() || todayKey;
+      target = await db.lateEntry.findUnique({
+        where: {
+          tenantId_regNo_dateKey: {
+            tenantId,
+            regNo: input.regNo.trim(),
+            dateKey: lookupDateKey,
+          },
+        },
+      });
+    }
+
+    if (!target) {
+      throw new ServiceError("Today's attendance entry not found", 404);
+    }
+    if (target.dateKey !== todayKey) {
+      throw new ServiceError(
+        "Only today's entries can be updated from the scanner",
+        403
+      );
+    }
+
+    const updated = await db.lateEntry.update({
+      where: { id: target.id },
+      data: { entryReason: reason },
+      select: {
+        id: true,
+        regNo: true,
+        studentName: true,
+        department: true,
+        yearOfStudy: true,
+        timestamp: true,
+        dateKey: true,
+        minutesLate: true,
+        entryReason: true,
+        recordedBy: true,
+      },
+    });
+
+    await db.auditLog
+      .create({
+        data: {
+          tenantId,
+          actorUsername,
+          action: "UPDATE_ENTRY_REASON",
+          targetType: "LateEntry",
+          targetId: updated.id,
+          details: {
+            summary: `Changed manual entry reason for ${updated.regNo} (${updated.studentName}) from ${target.entryReason} to ${reason}`,
+            previousReason: target.entryReason,
+            newReason: reason,
+          },
+        },
+      })
+      .catch(() => {});
+
+    return {
+      ...updated,
+      timestamp: updated.timestamp.toISOString(),
+    };
+  },
 };

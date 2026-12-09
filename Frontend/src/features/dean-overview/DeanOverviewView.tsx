@@ -115,9 +115,21 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
     };
     const interval = setInterval(refresh, 10000);
     document.addEventListener("visibilitychange", refresh);
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        bc = new BroadcastChannel("gatepass_attendance_sync");
+        bc.onmessage = () => fetchReport(true);
+      }
+    } catch {
+      // Ignore
+    }
+
     return () => {
       clearInterval(interval);
       document.removeEventListener("visibilitychange", refresh);
+      bc?.close();
     };
   }, [fetchReport]);
 

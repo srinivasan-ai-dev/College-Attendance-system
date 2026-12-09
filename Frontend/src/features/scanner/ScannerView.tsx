@@ -17,6 +17,7 @@ import {
   SwitchCamera,
   Flashlight,
   ZoomIn,
+  ArrowLeftRight,
 } from "lucide-react";
 import {
   calculateMinutesLate,
@@ -73,6 +74,18 @@ interface ScannerViewProps {
   cutoffTime: string;
   deptMap: Record<string, string>;
   initialTodayKey: string;
+}
+
+function notifyAttendanceSync() {
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel("gatepass_attendance_sync");
+      ch.postMessage({ type: "updated", at: Date.now() });
+      ch.close();
+    }
+  } catch {
+    // Ignore BroadcastChannel errors
+  }
 }
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -197,6 +210,9 @@ export function ScannerView({
     "NO_ID_CARD"
   );
   const [submittingManual, setSubmittingManual] = useState(false);
+  const [switchingReasonId, setSwitchingReasonId] = useState<string | null>(
+    null
+  );
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -371,6 +387,7 @@ export function ScannerView({
           const todayData = await todayRes.json();
           setEntries(todayData.entries || []);
         }
+        notifyAttendanceSync();
       }
     } finally {
       setIsSyncing(false);
@@ -554,6 +571,7 @@ export function ScannerView({
 
         const created: TodayEntry = data.entry;
         setEntries((prev) => [created, ...prev]);
+        notifyAttendanceSync();
         showToast({
           type: "success",
           message: `${created.studentName} • ${
@@ -746,6 +764,76 @@ export function ScannerView({
       safelyStopScanner();
     };
   }, [safelyStopScanner, startCameraWithDevice]);
+
+  const handleToggleEntryReason = useCallback(
+    async (entry: TodayEntry) => {
+      if (switchingReasonId) return;
+      const nextReason: "NO_ID_CARD" | "DAMAGED_QR" =
+        entry.entryReason === "NO_ID_CARD" ? "DAMAGED_QR" : "NO_ID_CARD";
+
+      setSwitchingReasonId(entry.id);
+      setEntries((prev) =>
+        prev.map((item) =>
+          item.id === entry.id ? { ...item, entryReason: nextReason } : item
+        )
+      );
+
+      // Update offline queue item too if it hasn't synced yet
+      try {
+        const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
+        let touched = false;
+        const updatedQueue = queue.map((q) => {
+          if (q.regNo === entry.regNo && q.dateKey === entry.dateKey) {
+            touched = true;
+            return { ...q, entryReason: nextReason };
+          }
+          return q;
+        });
+        if (touched) {
+          await set(idbQueueKey, updatedQueue);
+        }
+      } catch {
+        // Ignore IDB errors
+      }
+
+      try {
+        if (navigator.onLine) {
+          const res = await fetch("/api/attendance/reason", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: entry.id,
+              regNo: entry.regNo,
+              dateKey: entry.dateKey,
+              entryReason: nextReason,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.entry) {
+              setEntries((prev) =>
+                prev.map((item) =>
+                  item.id === entry.id || item.regNo === data.entry.regNo
+                    ? data.entry
+                    : item
+                )
+              );
+            }
+            notifyAttendanceSync();
+          }
+        }
+        showToast({
+          type: "success",
+          message: `Updated ${entry.studentName} → ${formatEntryReason(
+            nextReason
+          )}`,
+        });
+      } finally {
+        setSwitchingReasonId(null);
+      }
+    },
+    [idbQueueKey, showToast, switchingReasonId]
+  );
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1149,9 +1237,20 @@ export function ScannerView({
                           <span>{entry.studentName}</span>
                         )}
                         {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
-                          <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#3F3F46]">
-                            {formatEntryReason(entry.entryReason)}
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleEntryReason(entry)}
+                            disabled={switchingReasonId === entry.id}
+                            title="Tap to switch between No ID Card and Damaged QR"
+                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                              entry.entryReason === "NO_ID_CARD"
+                                ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                                : "border-[#D4D4D8] bg-[#FAFAFA] text-[#09090B] hover:bg-[#F4F4F5]"
+                            }`}
+                          >
+                            <span>{formatEntryReason(entry.entryReason)}</span>
+                            <ArrowLeftRight className="h-2.5 w-2.5 opacity-70" />
+                          </button>
                         )}
                       </div>
                     </td>

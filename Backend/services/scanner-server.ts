@@ -47,4 +47,24 @@ app.route(
   }
 );
 
+app.route(
+  "PATCH",
+  "/entries/reason",
+  ["SECURITY", "SUPER_ADMIN"],
+  async ({ body, user }) => {
+    const entry = await scannerService.updateEntryReason(
+      user!.tenantId!,
+      user!.username,
+      {
+        id: typeof body.id === "string" ? body.id : undefined,
+        regNo: typeof body.regNo === "string" ? body.regNo : undefined,
+        dateKey: typeof body.dateKey === "string" ? body.dateKey : undefined,
+        entryReason:
+          typeof body.entryReason === "string" ? body.entryReason : "",
+      }
+    );
+    return { status: 200, data: { entry } };
+  }
+);
+
 app.start(PORT);
