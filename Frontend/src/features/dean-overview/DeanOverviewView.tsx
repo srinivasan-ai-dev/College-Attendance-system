@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Download,
   Users,
@@ -19,6 +19,7 @@ import {
   formatYearLabel,
   getISTParts,
 } from "@backend/shared/auParser";
+import { ApiFetchError, apiFetch } from "@/lib/apiClient";
 import { downloadCsv, excelText } from "@/lib/csvExport";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 import type { ReportEntry } from "@/features/staff-dashboard/StaffDashboardView";
@@ -29,7 +30,7 @@ interface DeanOverviewViewProps {
 }
 
 type DateRange = "today" | "7d" | "30d";
-type YearFilter = "all" | "1" | "2" | "3" | "4";
+type YearFilter = "all" | "1" | "2" | "3" | "4" | "5";
 type SortBy = "recent" | "repeats";
 
 interface TrendPoint {
@@ -53,9 +54,11 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
     repeatOffenders: 0,
     avgMinutesLate: 0,
   });
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [hoveredTrendKey, setHoveredTrendKey] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeTrendKey, setActiveTrendKey] = useState<string | null>(null);
 
   const [resolvingEntry, setResolvingEntry] = useState<ReportEntry | null>(null);
   const [resolveName, setResolveName] = useState("");
@@ -70,8 +73,39 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
+  const mountedRef = useRef(true);
+  const statusTimerRef = useRef<number | null>(null);
+  const reportAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reportAbortRef.current?.abort();
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashStatus = useCallback((msg: string) => {
+    if (!mountedRef.current) return;
+    setErrorMsg(null);
+    setStatusMsg(msg);
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+    }
+    statusTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) setStatusMsg(null);
+    }, 3500);
+  }, []);
+
   const fetchReport = useCallback(
     async (silent = false) => {
+      reportAbortRef.current?.abort();
+      const controller = new AbortController();
+      reportAbortRef.current = controller;
+
       if (!silent) setLoading(true);
       try {
         const params = new URLSearchParams({
@@ -81,88 +115,123 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
           sort: sortBy,
           ...(unregisteredOnly ? { unregistered: "true" } : {}),
         });
-        const res = await fetch(`/api/attendance?${params.toString()}`, {
-          cache: "no-store",
+        const data = await apiFetch<{
+          entries?: ReportEntry[];
+          deptCounts?: Record<string, number>;
+          kpis?: {
+            totalEntries: number;
+            repeatOffenders: number;
+            avgMinutesLate: number;
+          };
+          truncated?: boolean;
+        }>(`/api/attendance?${params.toString()}`, {
+          signal: controller.signal,
+          timeoutMs: 12000,
         });
-        if (res.ok) {
-          const data = await res.json();
-          setEntries(data.entries || []);
-          setDeptCounts(data.deptCounts || {});
-          setKpis(
-            data.kpis || {
-              totalEntries: 0,
-              repeatOffenders: 0,
-              avgMinutesLate: 0,
-            }
+
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setEntries(data.entries || []);
+        setDeptCounts(data.deptCounts || {});
+        setKpis(
+          data.kpis || {
+            totalEntries: 0,
+            repeatOffenders: 0,
+            avgMinutesLate: 0,
+          }
+        );
+        setTruncated(Boolean(data.truncated));
+        setErrorMsg(null);
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        if (err instanceof ApiFetchError && err.redirected) return;
+        if (mountedRef.current && !silent) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : "Failed to load college attendance records."
           );
         }
       } finally {
-        if (!silent) setLoading(false);
+        if (mountedRef.current && !silent) {
+          setLoading(false);
+        }
       }
     },
     [range, department, year, sortBy, unregisteredOnly]
   );
 
   useEffect(() => {
-    fetchReport(false);
+    void fetchReport(false);
   }, [fetchReport]);
 
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState === "visible") {
-        fetchReport(true);
+        void fetchReport(true);
       }
     };
-    const interval = setInterval(refresh, 10000);
+    const interval = window.setInterval(refresh, 10000);
     document.addEventListener("visibilitychange", refresh);
 
     let bc: BroadcastChannel | null = null;
     try {
       if (typeof BroadcastChannel !== "undefined") {
         bc = new BroadcastChannel("gatepass_attendance_sync");
-        bc.onmessage = () => fetchReport(true);
+        bc.onmessage = () => void fetchReport(true);
       }
     } catch {
       // Ignore
     }
 
     return () => {
-      clearInterval(interval);
+      window.clearInterval(interval);
       document.removeEventListener("visibilitychange", refresh);
       bc?.close();
     };
   }, [fetchReport]);
 
-  const flashStatus = (msg: string) => {
-    setStatusMsg(msg);
-    setTimeout(() => setStatusMsg(null), 3500);
-  };
+  useEffect(() => {
+    if (!resolvingEntry || confirmState) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !resolving) {
+        setResolvingEntry(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [resolvingEntry, confirmState, resolving]);
 
   const requestDeleteEntry = (entry: ReportEntry) => {
+    setErrorMsg(null);
     setConfirmState({
       title: "Delete Late Entry",
       description: `Permanently delete the late entry for ${entry.regNo} (${entry.studentName}) on ${entry.dateKey}? This action will be recorded in the Audit Log.`,
       confirmLabel: "Yes, Delete Record",
       destructive: true,
       onConfirm: async () => {
-        const res = await fetch(
-          `/api/attendance?id=${encodeURIComponent(entry.id)}`,
-          { method: "DELETE" }
-        );
-        if (res.ok) {
+        try {
+          await apiFetch(`/api/attendance?id=${encodeURIComponent(entry.id)}`, {
+            method: "DELETE",
+            timeoutMs: 10000,
+          });
           flashStatus("Record deleted and logged to Audit Trail.");
-          await fetchReport();
+          await fetchReport(false);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          setErrorMsg(
+            err instanceof Error ? err.message : "Failed to delete entry."
+          );
         }
       },
     });
   };
 
-  const handleResolveToDb = async (e: React.FormEvent) => {
+  const handleResolveToDb = (e: React.FormEvent) => {
     e.preventDefault();
     if (!resolvingEntry || !resolveName.trim()) return;
     const target = resolvingEntry;
     const name = resolveName.trim().toUpperCase();
-    setResolvingEntry(null);
+    setErrorMsg(null);
 
     setConfirmState({
       title: "Confirm Add Student to Database",
@@ -171,7 +240,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
       onConfirm: async () => {
         setResolving(true);
         try {
-          const res = await fetch("/api/admin/students/resolve", {
+          await apiFetch("/api/admin/students/resolve", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -179,16 +248,23 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
               name,
               department: target.department,
             }),
+            timeoutMs: 10000,
           });
-          if (res.ok) {
-            flashStatus(
-              `Added ${target.regNo} (${name}) to Student DB & resolved records.`
-            );
-            setResolveName("");
-            await fetchReport();
-          }
+          setResolvingEntry(null);
+          setResolveName("");
+          flashStatus(
+            `Added ${target.regNo} (${name}) to Student DB & resolved records.`
+          );
+          await fetchReport(false);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : "Failed to register student."
+          );
         } finally {
-          setResolving(false);
+          if (mountedRef.current) setResolving(false);
         }
       },
     });
@@ -231,7 +307,6 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
     [deptEntries]
   );
 
-  // Build adaptive trend series: arrival half-hour slots for Today, daily timeline for 7d / 30d
   const trendData = useMemo<{
     points: TrendPoint[];
     peakLabel: string;
@@ -255,9 +330,8 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
 
     const points: TrendPoint[] = [];
 
-    if (range === "today") {
-      // Group into 30-min arrival slots in IST across active hours (default 08:30 to 11:30 or detected range)
-      const buckets = new Map<string, { count: number; totalMins: number }>();
+    if (range === "today" && entries.length > 0) {
+      const buckets = new Map<number, { count: number; totalMins: number }>();
       let minSlot = 17; // 08:30
       let maxSlot = 23; // 11:30
 
@@ -266,25 +340,23 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
         const slotIdx = hour * 2 + (minute >= 30 ? 1 : 0);
         if (slotIdx < minSlot) minSlot = slotIdx;
         if (slotIdx > maxSlot) maxSlot = slotIdx;
-        const key = String(slotIdx);
-        const cur = buckets.get(key) || { count: 0, totalMins: 0 };
+        const cur = buckets.get(slotIdx) || { count: 0, totalMins: 0 };
         cur.count += 1;
         cur.totalMins += e.minutesLate;
-        buckets.set(key, cur);
-      }
-
-      // Limit wide day spreads cleanly to max 14 contiguous slots when populated
-      if (maxSlot - minSlot > 13) {
-        minSlot = Math.max(0, maxSlot - 13);
+        buckets.set(slotIdx, cur);
       }
 
       for (let s = minSlot; s <= maxSlot; s++) {
+        // Keep all populated slots + core morning window; omit distant empty middle gaps if span > 14
+        const bucket = buckets.get(s);
+        if (maxSlot - minSlot > 14 && !bucket && (s < 17 || s > 23)) {
+          continue;
+        }
         const h24 = Math.floor(s / 2);
         const min = s % 2 === 0 ? "00" : "30";
         const period = h24 >= 12 ? "p" : "a";
         const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
         const label = `${h12}:${min}${period}`;
-        const bucket = buckets.get(String(s));
         points.push({
           key: String(s),
           label,
@@ -292,7 +364,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
           avgMinutes: bucket ? Math.round(bucket.totalMins / bucket.count) : 0,
         });
       }
-    } else {
+    } else if (entries.length > 0) {
       const days = range === "7d" ? 7 : 30;
       const now = Date.now();
       const byDate = new Map<string, { count: number; totalMins: number }>();
@@ -331,8 +403,8 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   }, [entries, range]);
 
   const maxTrendCount = Math.max(1, trendData.peakCount);
-  const activePoint = hoveredTrendKey
-    ? trendData.points.find((p) => p.key === hoveredTrendKey) || null
+  const activePoint = activeTrendKey
+    ? trendData.points.find((p) => p.key === activeTrendKey) || null
     : null;
 
   return (
@@ -350,11 +422,11 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => fetchReport(false)}
+            onClick={() => void fetchReport(false)}
             className="btn-white inline-flex h-10 items-center gap-1.5 px-3 text-xs"
             title="Refresh now"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span className="hidden sm:inline">Refresh</span>
           </button>
           <button
@@ -375,7 +447,12 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
         </div>
       )}
 
-      {/* KPI Cards */}
+      {errorMsg && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+          {errorMsg}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="bw-card p-4 flex items-center justify-between">
           <div>
@@ -420,9 +497,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
         </div>
       </div>
 
-      {/* Executive Analytics Graphs */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Interactive Department Distribution Chart */}
         <div className="bw-card lg:col-span-5 p-5 flex flex-col justify-between">
           <div className="mb-4 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -507,7 +582,6 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
           )}
         </div>
 
-        {/* Temporal Histogram + Severity & Entry Reason Distribution */}
         <div className="bw-card lg:col-span-7 p-5 flex flex-col justify-between">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -536,7 +610,6 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
               </div>
             </div>
 
-            {/* Entry Method Quick Summary */}
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
               <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-[#09090B]">
                 QR: {trendData.reasons.qr}
@@ -554,57 +627,86 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
             </div>
           </div>
 
-          {/* Interactive Bar Chart */}
-          <div className="relative mt-2 h-36 flex items-end gap-1 sm:gap-1.5 border-b border-[#E5E7EB] pb-1">
-            {trendData.points.map((pt, i) => {
-              const heightPct =
-                pt.count === 0
-                  ? 3
-                  : Math.max(10, Math.round((pt.count / maxTrendCount) * 100));
-              const isPeak =
-                pt.count > 0 && pt.count === trendData.peakCount;
-              const isHovered = hoveredTrendKey === pt.key;
-              const showTick =
-                trendData.points.length <= 10 ||
-                i === 0 ||
-                i === trendData.points.length - 1 ||
-                i % Math.ceil(trendData.points.length / 6) === 0;
+          {trendData.points.length === 0 ? (
+            <div className="mt-2 flex h-36 items-center justify-center rounded-lg border border-dashed border-[#E5E7EB] bg-[#FAFAFA] text-xs text-[#3F3F46]">
+              No arrival distribution recorded for these filters yet.
+            </div>
+          ) : (
+            <div className="mt-2 overflow-x-auto pb-1">
+              <div
+                className="flex h-36 items-stretch gap-1 sm:gap-1.5"
+                style={{
+                  minWidth:
+                    trendData.points.length > 16
+                      ? `${trendData.points.length * 24}px`
+                      : "100%",
+                }}
+              >
+                {trendData.points.map((pt, i) => {
+                  const heightPct =
+                    pt.count === 0
+                      ? 4
+                      : Math.max(12, Math.round((pt.count / maxTrendCount) * 100));
+                  const isPeak =
+                    pt.count > 0 && pt.count === trendData.peakCount;
+                  const isSelected = activeTrendKey === pt.key;
+                  const totalPts = trendData.points.length;
+                  const step = totalPts <= 10 ? 1 : Math.ceil(totalPts / 5);
+                  const showTick =
+                    totalPts <= 10 ||
+                    i === 0 ||
+                    i === totalPts - 1 ||
+                    (i % step === 0 && totalPts - 1 - i >= 3);
 
-              return (
-                <div
-                  key={pt.key}
-                  onMouseEnter={() => setHoveredTrendKey(pt.key)}
-                  onMouseLeave={() => setHoveredTrendKey(null)}
-                  className="group relative flex h-full flex-1 flex-col items-center justify-end"
-                >
-                  {pt.count > 0 && (range !== "30d" || isPeak || isHovered) && (
-                    <span className="mb-1 font-mono text-[10px] font-semibold text-[#09090B]">
-                      {pt.count}
-                    </span>
-                  )}
-                  <div
-                    className={`w-full rounded-t transition-all duration-200 ${
-                      pt.count === 0
-                        ? "bg-[#E5E7EB]"
-                        : isHovered || isPeak
-                        ? "bg-[#09090B]"
-                        : "bg-[#52525B] group-hover:bg-[#09090B]"
-                    }`}
-                    style={{ height: `${heightPct}%` }}
-                  />
-                  <span
-                    className={`mt-1.5 block truncate font-mono text-[10px] text-[#3F3F46] ${
-                      showTick ? "opacity-100" : "opacity-0 sm:opacity-60"
-                    }`}
-                  >
-                    {showTick ? pt.label : ""}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+                  return (
+                    <button
+                      key={pt.key}
+                      type="button"
+                      onClick={() =>
+                        setActiveTrendKey((prev) =>
+                          prev === pt.key ? null : pt.key
+                        )
+                      }
+                      onMouseEnter={() => setActiveTrendKey(pt.key)}
+                      onMouseLeave={() => setActiveTrendKey(null)}
+                      onFocus={() => setActiveTrendKey(pt.key)}
+                      aria-label={`${pt.label}: ${pt.count} entries`}
+                      className="group flex h-full flex-1 flex-col items-center focus:outline-none"
+                    >
+                      <div className="h-4 flex items-center justify-center">
+                        {pt.count > 0 &&
+                          (range !== "30d" || isPeak || isSelected) && (
+                            <span className="font-mono text-[10px] font-semibold text-[#09090B]">
+                              {pt.count}
+                            </span>
+                          )}
+                      </div>
+                      <div className="flex flex-1 w-full items-end border-b border-[#E5E7EB] px-0.5">
+                        <div
+                          className={`w-full rounded-t transition-all duration-200 ${
+                            pt.count === 0
+                              ? "bg-[#E5E7EB]"
+                              : isSelected || isPeak
+                              ? "bg-[#09090B]"
+                              : "bg-[#52525B] group-hover:bg-[#09090B]"
+                          }`}
+                          style={{ height: `${heightPct}%` }}
+                        />
+                      </div>
+                      <div className="h-5 flex items-center justify-center">
+                        {showTick && (
+                          <span className="whitespace-nowrap font-mono text-[10px] text-[#3F3F46]">
+                            {pt.label}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-          {/* Severity Buckets Footer */}
           <div className="mt-3 grid grid-cols-4 gap-2 pt-1">
             {[
               ["≤ 15m", trendData.severity.under15],
@@ -628,7 +730,6 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
         </div>
       </div>
 
-      {/* Filter Bar */}
       <div className="bw-card flex flex-col gap-3 p-3.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-1">
@@ -679,6 +780,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
             <option value="2">2nd Year</option>
             <option value="3">3rd Year</option>
             <option value="4">4th Year</option>
+            <option value="5">5th Year</option>
           </select>
 
           <button
@@ -709,7 +811,12 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
         </button>
       </div>
 
-      {/* Data Table */}
+      {truncated && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
+          Showing the latest 2,500 records. Narrow the date range or department filter to inspect older entries.
+        </div>
+      )}
+
       <div className="bw-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-[13px]">
@@ -825,10 +932,18 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
         </div>
       </div>
 
-      {/* Resolve UNREGISTERED modal for SUPER_ADMIN */}
-      {resolvingEntry && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
+      {resolvingEntry && !confirmState && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          onClick={(e) => {
+            if (!resolving && e.target === e.currentTarget) {
+              setResolvingEntry(null);
+            }
+          }}
+        >
           <form
+            role="dialog"
+            aria-modal="true"
             onSubmit={handleResolveToDb}
             className="bw-card w-full max-w-sm p-5 space-y-4 shadow-lg"
           >
@@ -863,6 +978,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={resolving}
                 onClick={() => setResolvingEntry(null)}
                 className="btn-white h-9 px-3 text-xs"
               >
@@ -887,15 +1003,19 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
         confirmLabel={confirmState?.confirmLabel}
         destructive={confirmState?.destructive}
         loading={confirmBusy}
-        onCancel={() => setConfirmState(null)}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
         onConfirm={async () => {
           if (!confirmState) return;
           setConfirmBusy(true);
           try {
             await confirmState.onConfirm();
           } finally {
-            setConfirmBusy(false);
-            setConfirmState(null);
+            if (mountedRef.current) {
+              setConfirmBusy(false);
+              setConfirmState(null);
+            }
           }
         }}
       />

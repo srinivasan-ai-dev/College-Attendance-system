@@ -1,12 +1,14 @@
 import { NextRequest } from "next/server";
 import { ceoService } from "@backend/services/ceo.service";
-import { callService, requireApiAuth } from "@/lib/gateway";
+import { callService, parseJsonObject, requireApiAuth } from "@/lib/gateway";
 
 export async function POST(request: NextRequest) {
   const auth = await requireApiAuth(request, ["CEO"]);
   if ("error" in auth) return auth.error;
 
-  const body = await request.json();
+  const parsed = await parseJsonObject(request);
+  if ("error" in parsed) return parsed.error;
+  const body = parsed.body;
   return callService(
     {
       service: "ceo",
@@ -31,7 +33,9 @@ export async function POST(request: NextRequest) {
             typeof body.maxUsers === "number" ? body.maxUsers : undefined,
           expiresAt: typeof body.expiresAt === "string" ? body.expiresAt : null,
           deptMapJson:
-            body.deptMapJson && typeof body.deptMapJson === "object"
+            body.deptMapJson &&
+            typeof body.deptMapJson === "object" &&
+            !Array.isArray(body.deptMapJson)
               ? (body.deptMapJson as Record<string, string>)
               : undefined,
           adminUsername:
@@ -48,7 +52,9 @@ export async function PATCH(request: NextRequest) {
   const auth = await requireApiAuth(request, ["CEO"]);
   if ("error" in auth) return auth.error;
 
-  const body = await request.json();
+  const parsed = await parseJsonObject(request);
+  if ("error" in parsed) return parsed.error;
+  const body = parsed.body;
   return callService(
     {
       service: "ceo",
@@ -92,7 +98,9 @@ export async function DELETE(request: NextRequest) {
   const auth = await requireApiAuth(request, ["CEO"]);
   if ("error" in auth) return auth.error;
 
-  const body = await request.json();
+  const parsed = await parseJsonObject(request);
+  if ("error" in parsed) return parsed.error;
+  const body = parsed.body;
   return callService(
     {
       service: "ceo",

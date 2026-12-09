@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useId } from "react";
 import { AlertTriangle } from "lucide-react";
 
 interface ConfirmModalProps {
@@ -23,11 +24,38 @@ export function ConfirmModal({
   onCancel,
   onConfirm,
 }: ConfirmModalProps) {
+  const titleId = useId();
+  const descriptionId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !loading) {
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, loading, onCancel]);
+
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-      <div className="bw-card w-full max-w-sm p-5 space-y-4 shadow-lg">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+      onClick={(e) => {
+        if (!loading && e.target === e.currentTarget) {
+          onCancel();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+        className="bw-card w-full max-w-sm p-5 space-y-4 shadow-lg"
+      >
         <div className="flex items-start gap-3">
           <div
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
@@ -39,8 +67,13 @@ export function ConfirmModal({
             <AlertTriangle className="h-4 w-4" />
           </div>
           <div>
-            <h3 className="text-sm font-semibold text-[#09090B]">{title}</h3>
-            <p className="mt-1 text-xs leading-relaxed text-[#3F3F46]">
+            <h3 id={titleId} className="text-sm font-semibold text-[#09090B]">
+              {title}
+            </h3>
+            <p
+              id={descriptionId}
+              className="mt-1 text-xs leading-relaxed text-[#3F3F46]"
+            >
               {description}
             </p>
           </div>
@@ -49,7 +82,9 @@ export function ConfirmModal({
         <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={() => {
+              if (!loading) onCancel();
+            }}
             disabled={loading}
             className="btn-white h-9 px-3.5 text-xs"
           >

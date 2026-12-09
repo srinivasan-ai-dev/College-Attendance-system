@@ -1,39 +1,35 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@db/client";
-import { SERVICE_URLS } from "@/lib/gateway";
 
-async function ping(url: string) {
-  try {
-    const res = await fetch(`${url}/health`, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(1000),
-    });
-    return res.ok ? "up" : "error";
-  } catch {
-    return "in-process";
-  }
-}
+let cachedHealth: { ok: boolean; checkedAt: number } | null = null;
 
 export async function GET() {
+  const now = Date.now();
+  if (cachedHealth && now - cachedHealth.checkedAt < 5_000) {
+    return NextResponse.json(
+      {
+        status: cachedHealth.ok ? "ok" : "degraded",
+        timestamp: new Date(cachedHealth.checkedAt).toISOString(),
+      },
+      {
+        status: cachedHealth.ok ? 200 : 503,
+        headers: { "Cache-Control": "no-store" },
+      }
+    );
+  }
+
   try {
     await prisma.$queryRaw`SELECT 1`;
-    const [auth, scanner, analytics, admin] = await Promise.all([
-      ping(SERVICE_URLS.auth),
-      ping(SERVICE_URLS.scanner),
-      ping(SERVICE_URLS.analytics),
-      ping(SERVICE_URLS.admin),
-    ]);
-
-    return NextResponse.json({
-      status: "ok",
-      database: "connected",
-      microservices: { auth, scanner, analytics, admin },
-      timestamp: new Date().toISOString(),
-    });
-  } catch {
+    cachedHealth = { ok: true, checkedAt: now };
     return NextResponse.json(
-      { status: "degraded", database: "disconnected" },
-      { status: 503 }
+      { status: "ok", timestamp: new Date(now).toISOString() },
+      { status: 200, headers: { "Cache-Control": "no-store" } }
+    );
+  } catch {
+    cachedHealth = { ok: false, checkedAt: now };
+    return NextResponse.json(
+      { status: "degraded", timestamp: new Date(now).toISOString() },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

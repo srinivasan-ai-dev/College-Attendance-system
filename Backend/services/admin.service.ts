@@ -1,13 +1,19 @@
 import bcrypt from "bcryptjs";
-import { Role } from "@prisma/client";
+import { Prisma, Role } from "@prisma/client";
 import {
   getTenantConfigCached,
   getTenantDb,
   invalidateSessionCache,
   invalidateTenantConfigCache,
 } from "../../Database/client";
-import { parseRegisterNumber } from "../shared/auParser";
+import {
+  getISTParts,
+  parseRegisterNumber,
+  sanitizeCsvUnsafeText,
+} from "../shared/auParser";
 import { ServiceError } from "../shared/httpServer";
+import { mapPrismaError } from "../shared/prismaErrors";
+import { assertValidPasswordInput } from "./auth.service";
 
 export interface StudentImportInput {
   regNo: string;
@@ -34,11 +40,84 @@ export interface DbQueryParams {
   search?: string;
 }
 
+const TENANT_ROLES = new Set<Role>([
+  Role.SECURITY,
+  Role.STAFF,
+  Role.DEAN,
+  Role.SUPER_ADMIN,
+]);
+
 function assertTenantId(tenantId: string): string {
   if (!tenantId || !tenantId.trim()) {
     throw new ServiceError("Campus session required", 403);
   }
   return tenantId;
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  if (!val || typeof val !== "object" || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function validateDeptMapInput(raw: unknown): Record<string, string> {
+  if (!isPlainRecord(raw)) {
+    throw new ServiceError("Department mapping must be a valid JSON object", 400);
+  }
+  const entries = Object.entries(raw);
+  if (entries.length === 0) {
+    throw new ServiceError("At least one department mapping is required", 400);
+  }
+
+  const normalized: Record<string, string> = {};
+  const seenNames = new Set<string>();
+
+  for (const [rawCode, rawName] of entries) {
+    if (
+      rawCode === "__proto__" ||
+      rawCode === "constructor" ||
+      rawCode === "prototype"
+    ) {
+      throw new ServiceError("Invalid department code key", 400);
+    }
+    const code = rawCode.trim();
+    if (!/^\d{3}$/.test(code)) {
+      throw new ServiceError(
+        `Department code '${code}' must be exactly 3 digits`,
+        400
+      );
+    }
+    if (typeof rawName !== "string") {
+      throw new ServiceError(
+        `Department name for code '${code}' must be a string`,
+        400
+      );
+    }
+    const cleanName = sanitizeCsvUnsafeText(rawName).toUpperCase();
+    if (!cleanName || cleanName.length > 24) {
+      throw new ServiceError(
+        `Department name for code '${code}' must be 1–24 safe characters`,
+        400
+      );
+    }
+    if (seenNames.has(cleanName)) {
+      throw new ServiceError(
+        `Duplicate department name '${cleanName}' across codes`,
+        400
+      );
+    }
+    seenNames.add(cleanName);
+    normalized[code] = cleanName;
+  }
+
+  return normalized;
+}
+
+function parseStrictBoolean(val: unknown): boolean {
+  if (typeof val === "boolean") return val;
+  if (val === "true") return true;
+  if (val === "false") return false;
+  throw new ServiceError("Invalid boolean value for isActive", 400);
 }
 
 async function writeAudit(
@@ -51,8 +130,8 @@ async function writeAudit(
   extra?: Record<string, unknown>
 ) {
   const db = getTenantDb(tenantId);
-  await db.auditLog
-    .create({
+  try {
+    await db.auditLog.create({
       data: {
         tenantId,
         actorUsername,
@@ -61,15 +140,9 @@ async function writeAudit(
         targetId: targetId ?? null,
         details: JSON.parse(JSON.stringify({ summary, ...(extra || {}) })),
       },
-    })
-    .catch(() => {});
-
-  // Keep audit storage lean: retain 90 days of tamper-proof logs
-  if (Math.random() < 0.05) {
-    const cutoff90d = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
-    db.auditLog
-      .deleteMany({ where: { createdAt: { lt: cutoff90d } } })
-      .catch(() => {});
+    });
+  } catch (err) {
+    console.error(`[audit:${tenantId}] Failed to record ${action}:`, err);
   }
 }
 
@@ -80,10 +153,24 @@ export const adminService = {
     actorUsername: string
   ) {
     assertTenantId(tenantId);
+    if (!Array.isArray(students)) {
+      throw new ServiceError("students must be an array", 400);
+    }
+    if (students.length === 0) {
+      throw new ServiceError("No valid student rows provided", 400);
+    }
+    if (students.length > 2000) {
+      throw new ServiceError(
+        "Batch exceeds 2,000 rows limit per request. Split into smaller batches.",
+        400
+      );
+    }
+
     const db = getTenantDb(tenantId);
-    const config = await getTenantConfigCached(tenantId);
+    const config = await getTenantConfigCached(tenantId, { bypassCache: true });
     if (!config) throw new ServiceError("College configuration not found", 404);
 
+    const maxBatchYear = getISTParts().year + 1;
     const validMap = new Map<
       string,
       {
@@ -94,65 +181,99 @@ export const adminService = {
         batchYear: number;
       }
     >();
+
     for (const s of students) {
-      if (!/^\d{12}$/.test(s.regNo) || !s.name || !s.department) continue;
-      const regNo = s.regNo.trim();
-      const department = s.department.trim().toUpperCase();
+      if (!s || typeof s !== "object") continue;
+      const regNo = typeof s.regNo === "string" ? s.regNo.trim() : "";
+      const rawName = typeof s.name === "string" ? s.name : "";
+      const rawDept = typeof s.department === "string" ? s.department : "";
+      const name = sanitizeCsvUnsafeText(rawName).toUpperCase();
+      const department = sanitizeCsvUnsafeText(rawDept).toUpperCase();
+      const batchYear = Number(s.batchYear);
+
+      if (
+        !/^\d{12}$/.test(regNo) ||
+        !name ||
+        !department ||
+        !Number.isInteger(batchYear) ||
+        batchYear < 2000 ||
+        batchYear > maxBatchYear
+      ) {
+        continue;
+      }
       validMap.set(`${regNo}:${department}`, {
         tenantId,
         regNo,
-        name: s.name.trim().toUpperCase(),
+        name,
         department,
-        batchYear: Number(s.batchYear),
+        batchYear,
       });
     }
-    const valid = Array.from(validMap.values());
 
+    const valid = Array.from(validMap.values());
     if (valid.length === 0) {
       throw new ServiceError("No valid student rows provided", 400);
     }
 
-    const [currentCount, existingMatches] = await Promise.all([
-      db.student.count(),
-      db.student.findMany({
-        where: { regNo: { in: valid.map((v) => v.regNo) } },
-        select: { regNo: true, department: true },
-      }),
-    ]);
-    const existingSet = new Set(
-      existingMatches.map((e) => `${e.regNo}:${e.department}`)
-    );
-    const newInsertsCount = valid.filter(
-      (v) => !existingSet.has(`${v.regNo}:${v.department}`)
-    ).length;
+    const importedCount = await db.$transaction(
+      async (tx) => {
+        const currentCount = await tx.student.count();
+        const existingSet = new Set<string>();
+        const CHUNK_SIZE = 500;
 
-    if (currentCount + newInsertsCount > config.maxStudents) {
-      throw new ServiceError(
-        `Student directory capacity reached (${config.maxStudents} maximum).`,
-        403
-      );
-    }
+        for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
+          const slice = valid.slice(i, i + CHUNK_SIZE);
+          const matches = await tx.student.findMany({
+            where: { regNo: { in: slice.map((v) => v.regNo) } },
+            select: { regNo: true, department: true },
+          });
+          for (const m of matches) {
+            existingSet.add(`${m.regNo}:${m.department}`);
+          }
+        }
 
-    let importedCount = 0;
-    const CHUNK_SIZE = 500;
-    for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
-      const chunk = valid.slice(i, i + CHUNK_SIZE);
-      const result = await db.student.createMany({
-        data: chunk,
-        skipDuplicates: true,
-      });
-      importedCount += result.count;
-    }
+        const newInsertsCount = valid.filter(
+          (v) => !existingSet.has(`${v.regNo}:${v.department}`)
+        ).length;
 
-    const depts = Array.from(new Set(valid.map((s) => s.department))).join(", ");
-    await writeAudit(
-      tenantId,
-      actorUsername,
-      "BULK_IMPORT_STUDENTS",
-      "Student",
-      depts,
-      `Imported ${importedCount} new student(s) out of ${valid.length} submitted (${depts})`,
-      { importedCount, submittedCount: valid.length }
+        if (currentCount + newInsertsCount > config.maxStudents) {
+          throw new ServiceError(
+            `Student directory capacity reached (${config.maxStudents} maximum).`,
+            403
+          );
+        }
+
+        let count = 0;
+        for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
+          const chunk = valid.slice(i, i + CHUNK_SIZE);
+          const res = await tx.student.createMany({
+            data: chunk,
+            skipDuplicates: true,
+          });
+          count += res.count;
+        }
+
+        const depts = Array.from(new Set(valid.map((s) => s.department))).join(
+          ", "
+        );
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUsername,
+            action: "BULK_IMPORT_STUDENTS",
+            targetType: "Student",
+            targetId: depts,
+            details: {
+              summary: `Imported ${count} new student(s) out of ${valid.length} submitted (${depts})`,
+              importedCount: count,
+              submittedCount: valid.length,
+            },
+          },
+        });
+
+        return count;
+      },
+      { timeout: 20000 }
     );
 
     return { importedCount, submittedCount: valid.length };
@@ -166,16 +287,16 @@ export const adminService = {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
 
-    const regNo = input.regNo.trim();
-    const name = input.name.trim().toUpperCase();
+    const regNo = (input.regNo || "").trim();
+    const name = sanitizeCsvUnsafeText(input.name || "").toUpperCase();
     if (!/^\d{12}$/.test(regNo) || !name) {
       throw new ServiceError(
-        "Valid 12-digit Register No and Student Name are required",
+        "Valid 12-digit Register No and safe Student Name are required",
         400
       );
     }
 
-    const config = await getTenantConfigCached(tenantId);
+    const config = await getTenantConfigCached(tenantId, { bypassCache: true });
     if (!config) throw new ServiceError("College configuration not found", 404);
 
     const parsed = parseRegisterNumber(regNo, config.deptMap);
@@ -183,52 +304,62 @@ export const adminService = {
       throw new ServiceError("Invalid 12-digit Register Number", 400);
     }
 
-    const department =
-      input.department?.trim().toUpperCase() || parsed.department;
+    const department = input.department
+      ? sanitizeCsvUnsafeText(input.department).toUpperCase() || parsed.department
+      : parsed.department;
     const batchYear = parsed.batchYear;
 
-    const existing = await db.student.findUnique({
-      where: {
-        tenantId_regNo_department: { tenantId, regNo, department },
-      },
-    });
+    const result = await db.$transaction(async (tx) => {
+      const existing = await tx.student.findUnique({
+        where: {
+          tenantId_regNo_department: { tenantId, regNo, department },
+        },
+      });
 
-    if (!existing) {
-      const currentCount = await db.student.count();
-      if (currentCount >= config.maxStudents) {
-        throw new ServiceError(
-          `Student directory capacity reached (${config.maxStudents} maximum).`,
-          403
-        );
+      if (!existing) {
+        const currentCount = await tx.student.count();
+        if (currentCount >= config.maxStudents) {
+          throw new ServiceError(
+            `Student directory capacity reached (${config.maxStudents} maximum).`,
+            403
+          );
+        }
       }
-    }
 
-    const [student, updatedEntries] = await Promise.all([
-      db.student.upsert({
+      const student = await tx.student.upsert({
         where: {
           tenantId_regNo_department: { tenantId, regNo, department },
         },
         update: { name, batchYear },
         create: { tenantId, regNo, name, department, batchYear },
         select: { regNo: true, name: true, department: true, batchYear: true },
-      }),
-      db.lateEntry.updateMany({
+      });
+
+      const updatedEntries = await tx.lateEntry.updateMany({
         where: { regNo, studentName: "UNREGISTERED" },
         data: { studentName: name, department },
-      }),
-    ]);
+      });
 
-    await writeAudit(
-      tenantId,
-      actorUsername,
-      "RESOLVE_UNREGISTERED",
-      "Student",
-      regNo,
-      `Registered ${regNo} as '${name}' (${department}) and updated ${updatedEntries.count} late entry record(s)`,
-      { name, department, updatedEntriesCount: updatedEntries.count }
-    );
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUsername,
+          action: "RESOLVE_UNREGISTERED",
+          targetType: "Student",
+          targetId: regNo,
+          details: {
+            summary: `Registered ${regNo} as '${name}' (${department}) and updated ${updatedEntries.count} late entry record(s)`,
+            name,
+            department,
+            updatedEntriesCount: updatedEntries.count,
+          },
+        },
+      });
 
-    return { student, updatedEntriesCount: updatedEntries.count };
+      return { student, updatedEntriesCount: updatedEntries.count };
+    });
+
+    return result;
   },
 
   async getBatchSummaries(tenantId: string) {
@@ -248,7 +379,13 @@ export const adminService = {
       }),
     ]);
 
+    const activeStudentCount = activeGroups.reduce(
+      (sum, g) => sum + g._count.regNo,
+      0
+    );
+
     return {
+      activeStudentCount,
       activeBatches: activeGroups.map((g) => ({
         batchYear: g.batchYear,
         count: g._count.regNo,
@@ -267,38 +404,69 @@ export const adminService = {
   ) {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
-    if (!batchYear || batchYear < 2000 || batchYear > 2100) {
+    if (!Number.isInteger(batchYear) || batchYear < 2000 || batchYear > 2100) {
       throw new ServiceError("Valid batchYear is required", 400);
     }
 
-    const students = await db.student.findMany({ where: { batchYear } });
-    if (students.length === 0) {
-      return { archivedCount: 0 };
-    }
+    const archivedCount = await db.$transaction(
+      async (tx) => {
+        const students = await tx.student.findMany({ where: { batchYear } });
+        if (students.length === 0) return 0;
 
-    await db.graduatedStudent.createMany({
-      data: students.map((s) => ({
-        tenantId,
-        regNo: s.regNo,
-        name: s.name,
-        department: s.department,
-        batchYear: s.batchYear,
-      })),
-      skipDuplicates: true,
-    });
-    await db.student.deleteMany({ where: { batchYear } });
+        const CHUNK = 500;
+        for (let i = 0; i < students.length; i += CHUNK) {
+          const chunk = students.slice(i, i + CHUNK);
+          await tx.graduatedStudent.createMany({
+            data: chunk.map((s) => ({
+              tenantId,
+              regNo: s.regNo,
+              name: s.name,
+              department: s.department,
+              batchYear: s.batchYear,
+            })),
+            skipDuplicates: true,
+          });
+        }
 
-    await writeAudit(
-      tenantId,
-      actorUsername,
-      "ARCHIVE_PASSED_OUT_BATCH",
-      "GraduatedStudent",
-      String(batchYear),
-      `Marked ${batchYear} batch as passed out — archived ${students.length} student(s) to GraduatedStudent`,
-      { archivedCount: students.length }
+        // Delete ONLY exact archived tuples grouped by department so concurrent inserts aren't deleted
+        const byDept = new Map<string, string[]>();
+        for (const s of students) {
+          const list = byDept.get(s.department) || [];
+          list.push(s.regNo);
+          byDept.set(s.department, list);
+        }
+        for (const [dept, regNos] of byDept.entries()) {
+          for (let i = 0; i < regNos.length; i += CHUNK) {
+            await tx.student.deleteMany({
+              where: {
+                batchYear,
+                department: dept,
+                regNo: { in: regNos.slice(i, i + CHUNK) },
+              },
+            });
+          }
+        }
+
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUsername,
+            action: "ARCHIVE_PASSED_OUT_BATCH",
+            targetType: "GraduatedStudent",
+            targetId: String(batchYear),
+            details: {
+              summary: `Marked ${batchYear} batch as passed out — archived ${students.length} student(s) to GraduatedStudent`,
+              archivedCount: students.length,
+            },
+          },
+        });
+
+        return students.length;
+      },
+      { timeout: 25000 }
     );
 
-    return { archivedCount: students.length };
+    return { archivedCount };
   },
 
   async restoreGraduatedBatch(
@@ -308,40 +476,81 @@ export const adminService = {
   ) {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
-    if (!batchYear || batchYear < 2000 || batchYear > 2100) {
+    if (!Number.isInteger(batchYear) || batchYear < 2000 || batchYear > 2100) {
       throw new ServiceError("Valid batchYear is required", 400);
     }
 
-    const graduated = await db.graduatedStudent.findMany({
-      where: { batchYear },
-    });
-    if (graduated.length === 0) {
-      return { restoredCount: 0 };
-    }
+    const config = await getTenantConfigCached(tenantId, { bypassCache: true });
+    if (!config) throw new ServiceError("College configuration not found", 404);
 
-    await db.student.createMany({
-      data: graduated.map((s) => ({
-        tenantId,
-        regNo: s.regNo,
-        name: s.name,
-        department: s.department,
-        batchYear: s.batchYear,
-      })),
-      skipDuplicates: true,
-    });
-    await db.graduatedStudent.deleteMany({ where: { batchYear } });
+    const restoredCount = await db.$transaction(
+      async (tx) => {
+        const graduated = await tx.graduatedStudent.findMany({
+          where: { batchYear },
+        });
+        if (graduated.length === 0) return 0;
 
-    await writeAudit(
-      tenantId,
-      actorUsername,
-      "RESTORE_GRADUATED_BATCH",
-      "Student",
-      String(batchYear),
-      `Restored ${graduated.length} student(s) from ${batchYear} graduated archive back to active Student table`,
-      { restoredCount: graduated.length }
+        const currentActive = await tx.student.count();
+        if (currentActive + graduated.length > config.maxStudents) {
+          throw new ServiceError(
+            `Cannot restore ${graduated.length} students — exceeds ${config.maxStudents} active capacity.`,
+            403
+          );
+        }
+
+        const CHUNK = 500;
+        for (let i = 0; i < graduated.length; i += CHUNK) {
+          const chunk = graduated.slice(i, i + CHUNK);
+          await tx.student.createMany({
+            data: chunk.map((s) => ({
+              tenantId,
+              regNo: s.regNo,
+              name: s.name,
+              department: s.department,
+              batchYear: s.batchYear,
+            })),
+            skipDuplicates: true,
+          });
+        }
+
+        const byDept = new Map<string, string[]>();
+        for (const s of graduated) {
+          const list = byDept.get(s.department) || [];
+          list.push(s.regNo);
+          byDept.set(s.department, list);
+        }
+        for (const [dept, regNos] of byDept.entries()) {
+          for (let i = 0; i < regNos.length; i += CHUNK) {
+            await tx.graduatedStudent.deleteMany({
+              where: {
+                batchYear,
+                department: dept,
+                regNo: { in: regNos.slice(i, i + CHUNK) },
+              },
+            });
+          }
+        }
+
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUsername,
+            action: "RESTORE_GRADUATED_BATCH",
+            targetType: "Student",
+            targetId: String(batchYear),
+            details: {
+              summary: `Restored ${graduated.length} student(s) from ${batchYear} graduated archive back to active Student table`,
+              restoredCount: graduated.length,
+            },
+          },
+        });
+
+        return graduated.length;
+      },
+      { timeout: 25000 }
     );
 
-    return { restoredCount: graduated.length };
+    return { restoredCount };
   },
 
   async listUsers(tenantId: string) {
@@ -371,88 +580,114 @@ export const adminService = {
   ) {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
-    const config = await getTenantConfigCached(tenantId);
+    const config = await getTenantConfigCached(tenantId, { bypassCache: true });
     if (!config) throw new ServiceError("College configuration not found", 404);
 
-    if (input.role === Role.CEO) {
-      throw new ServiceError("Invalid role specified", 403);
+    if (input.role === Role.CEO || !TENANT_ROLES.has(input.role)) {
+      throw new ServiceError("Invalid role specified", 400);
     }
 
-    const username = input.username.trim();
-    if (!username || input.password.length < 6) {
+    const username = sanitizeCsvUnsafeText(input.username || "");
+    if (!username || username.length < 2 || username.length > 64) {
       throw new ServiceError(
-        "Username and password (min 6 chars) are required",
+        "Username must be 2–64 safe characters",
         400
       );
     }
-
-    const currentUserCount = await db.user.count();
-    if (currentUserCount >= config.maxUsers) {
-      throw new ServiceError(
-        `Account limit reached (${config.maxUsers} maximum).`,
-        403
-      );
-    }
+    assertValidPasswordInput(input.password, 6);
 
     const department =
       input.role === "STAFF" && input.department
-        ? input.department.trim().toUpperCase()
+        ? sanitizeCsvUnsafeText(input.department).toUpperCase()
         : null;
 
     if (input.role === "STAFF" && !department) {
       throw new ServiceError("Department is required for STAFF role", 400);
     }
 
-    if (input.role === "DEAN") {
-      const existingDeanCount = await db.user.count({
-        where: { role: Role.DEAN },
+    const passwordHash = await bcrypt.hash(input.password, 10);
+
+    try {
+      const created = await db.$transaction(async (tx) => {
+        const currentUserCount = await tx.user.count();
+        if (currentUserCount >= config.maxUsers) {
+          throw new ServiceError(
+            `Account limit reached (${config.maxUsers} maximum).`,
+            403
+          );
+        }
+
+        if (input.role === "DEAN") {
+          const existingDeanCount = await tx.user.count({
+            where: { role: Role.DEAN },
+          });
+          if (existingDeanCount >= 1) {
+            throw new ServiceError(
+              "Only 1 Dean account is allowed. Delete or reset the existing Dean account first.",
+              409
+            );
+          }
+        }
+
+        const existing = await tx.user.findUnique({
+          where: { tenantId_username: { tenantId, username } },
+        });
+        if (existing) {
+          throw new ServiceError("Username already exists", 409);
+        }
+
+        const userRow = await tx.user.create({
+          data: {
+            tenantId,
+            username,
+            passwordHash,
+            role: input.role,
+            department,
+          },
+          select: {
+            id: true,
+            username: true,
+            role: true,
+            department: true,
+            createdAt: true,
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUsername,
+            action: "CREATE_USER",
+            targetType: "User",
+            targetId: userRow.username,
+            details: {
+              summary: `Created ${userRow.role} account '${userRow.username}'${
+                userRow.department ? ` (${userRow.department})` : ""
+              }`,
+              role: userRow.role,
+              department: userRow.department,
+            },
+          },
+        });
+
+        return userRow;
       });
-      if (existingDeanCount >= 1) {
+
+      return created;
+    } catch (err) {
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === "P2002"
+      ) {
         throw new ServiceError(
-          "Only 1 Dean account is allowed. Delete or reset the existing Dean account first.",
+          input.role === Role.DEAN
+            ? "Only 1 Dean account is allowed or username already exists"
+            : "Username already exists",
           409
         );
       }
+      mapPrismaError(err, { conflict: "Username already exists" });
     }
-
-    const existing = await db.user.findUnique({
-      where: { tenantId_username: { tenantId, username } },
-    });
-    if (existing) {
-      throw new ServiceError("Username already exists", 409);
-    }
-
-    const passwordHash = await bcrypt.hash(input.password, 10);
-    const created = await db.user.create({
-      data: {
-        tenantId,
-        username,
-        passwordHash,
-        role: input.role,
-        department,
-      },
-      select: {
-        id: true,
-        username: true,
-        role: true,
-        department: true,
-        createdAt: true,
-      },
-    });
-
-    await writeAudit(
-      tenantId,
-      actorUsername,
-      "CREATE_USER",
-      "User",
-      created.username,
-      `Created ${created.role} account '${created.username}'${
-        created.department ? ` (${created.department})` : ""
-      }`,
-      { role: created.role, department: created.department }
-    );
-
-    return created;
   },
 
   async resetUserPassword(
@@ -463,44 +698,53 @@ export const adminService = {
   ) {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
-    if (!id || password.length < 6) {
-      throw new ServiceError(
-        "User id and password (min 6 chars) are required",
-        400
-      );
-    }
-
-    const targetExisting = await db.user.findFirst({ where: { id } });
-    if (!targetExisting) throw new ServiceError("User not found", 404);
+    if (!id) throw new ServiceError("User id is required", 400);
+    assertValidPasswordInput(password, 6);
 
     const passwordHash = await bcrypt.hash(password, 10);
-    const activeSessions = await db.session.findMany({
-      where: { userId: id, revokedAt: null },
-      select: { id: true },
-    });
 
-    const [target] = await Promise.all([
-      db.user.update({
-        where: { id },
-        data: { passwordHash },
-        select: { username: true },
-      }),
-      db.session.updateMany({
-        where: { userId: id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      }),
-    ]);
+    try {
+      const revokedIds = await db.$transaction(async (tx) => {
+        const targetExisting = await tx.user.findFirst({ where: { id } });
+        if (!targetExisting) throw new ServiceError("User not found", 404);
 
-    for (const s of activeSessions) invalidateSessionCache(s.id);
+        const activeSessions = await tx.session.findMany({
+          where: { userId: id, revokedAt: null },
+          select: { id: true },
+        });
 
-    await writeAudit(
-      tenantId,
-      actorUsername,
-      "RESET_PASSWORD",
-      "User",
-      target.username,
-      `Reset password for '${target.username}' and revoked ${activeSessions.length} active device session(s)`
-    );
+        await tx.user.update({
+          where: { id },
+          data: { passwordHash },
+        });
+
+        if (activeSessions.length > 0) {
+          await tx.session.updateMany({
+            where: { userId: id, revokedAt: null },
+            data: { revokedAt: new Date() },
+          });
+        }
+
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUsername,
+            action: "RESET_PASSWORD",
+            targetType: "User",
+            targetId: targetExisting.username,
+            details: {
+              summary: `Reset password for '${targetExisting.username}' and revoked ${activeSessions.length} active device session(s)`,
+            },
+          },
+        });
+
+        return activeSessions.map((s) => s.id);
+      });
+
+      for (const sid of revokedIds) invalidateSessionCache(sid);
+    } catch (err) {
+      mapPrismaError(err, { notFound: "User not found" });
+    }
   },
 
   async deleteUser(
@@ -516,28 +760,41 @@ export const adminService = {
       throw new ServiceError("Cannot delete your own active account", 400);
     }
 
-    const targetExisting = await db.user.findFirst({ where: { id } });
-    if (!targetExisting) throw new ServiceError("User not found", 404);
+    try {
+      const revokedIds = await db.$transaction(async (tx) => {
+        const targetExisting = await tx.user.findFirst({ where: { id } });
+        if (!targetExisting) throw new ServiceError("User not found", 404);
 
-    const activeSessions = await db.session.findMany({
-      where: { userId: id, revokedAt: null },
-      select: { id: true },
-    });
-    for (const s of activeSessions) invalidateSessionCache(s.id);
+        const activeSessions = await tx.session.findMany({
+          where: { userId: id, revokedAt: null },
+          select: { id: true },
+        });
 
-    const deleted = await db.user.delete({
-      where: { id },
-      select: { username: true, role: true },
-    });
+        const deleted = await tx.user.delete({
+          where: { id },
+          select: { username: true, role: true },
+        });
 
-    await writeAudit(
-      tenantId,
-      actorUsername,
-      "DELETE_USER",
-      "User",
-      deleted.username,
-      `Deleted ${deleted.role} account '${deleted.username}'`
-    );
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUsername,
+            action: "DELETE_USER",
+            targetType: "User",
+            targetId: deleted.username,
+            details: {
+              summary: `Deleted ${deleted.role} account '${deleted.username}'`,
+            },
+          },
+        });
+
+        return activeSessions.map((s) => s.id);
+      });
+
+      for (const sid of revokedIds) invalidateSessionCache(sid);
+    } catch (err) {
+      mapPrismaError(err, { notFound: "User not found" });
+    }
   },
 
   async listActiveSessions(tenantId: string, currentSessionId?: string) {
@@ -593,33 +850,43 @@ export const adminService = {
     const db = getTenantDb(tenantId);
     if (!sessionId) throw new ServiceError("Session id is required", 400);
 
-    const target = await db.session.findFirst({
-      where: { id: sessionId, revokedAt: null },
-      select: {
-        id: true,
-        deviceName: true,
-        ipAddress: true,
-        user: { select: { username: true, role: true } },
-      },
-    });
-    if (!target) throw new ServiceError("Active session not found", 404);
+    try {
+      await db.$transaction(async (tx) => {
+        const target = await tx.session.findFirst({
+          where: { id: sessionId, revokedAt: null },
+          select: {
+            id: true,
+            deviceName: true,
+            ipAddress: true,
+            user: { select: { username: true, role: true } },
+          },
+        });
+        if (!target) throw new ServiceError("Active session not found", 404);
 
-    await db.session.update({
-      where: { id: sessionId },
-      data: { revokedAt: new Date() },
-    });
-    invalidateSessionCache(sessionId);
+        await tx.session.update({
+          where: { id: sessionId },
+          data: { revokedAt: new Date() },
+        });
 
-    await writeAudit(
-      tenantId,
-      actorUsername,
-      "REVOKE_DEVICE_SESSION",
-      "Session",
-      target.user.username,
-      `Revoked device access for '${target.user.username}' (${target.user.role}) on ${target.deviceName} [${target.ipAddress || "Unknown IP"}]`
-    );
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUsername,
+            action: "REVOKE_DEVICE_SESSION",
+            targetType: "Session",
+            targetId: target.user.username,
+            details: {
+              summary: `Revoked device access for '${target.user.username}' (${target.user.role}) on ${target.deviceName} [${target.ipAddress || "Unknown IP"}]`,
+            },
+          },
+        });
+      });
 
-    return { ok: true };
+      invalidateSessionCache(sessionId);
+      return { ok: true };
+    } catch (err) {
+      mapPrismaError(err, { notFound: "Active session not found" });
+    }
   },
 
   async revokeAllOtherSessions(
@@ -630,36 +897,43 @@ export const adminService = {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
 
-    const others = await db.session.findMany({
-      where: {
-        revokedAt: null,
-        expiresAt: { gt: new Date() },
-        ...(currentSessionId ? { id: { not: currentSessionId } } : {}),
-      },
-      select: { id: true },
+    const revokedIds = await db.$transaction(async (tx) => {
+      const others = await tx.session.findMany({
+        where: {
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+          ...(currentSessionId ? { id: { not: currentSessionId } } : {}),
+        },
+        select: { id: true },
+      });
+
+      if (others.length === 0) return [];
+
+      await tx.session.updateMany({
+        where: {
+          id: { in: others.map((o) => o.id) },
+        },
+        data: { revokedAt: new Date() },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUsername,
+          action: "REVOKE_OTHER_SESSIONS",
+          targetType: "Session",
+          targetId: null,
+          details: {
+            summary: `Revoked access across ${others.length} other signed-in device session(s)`,
+          },
+        },
+      });
+
+      return others.map((o) => o.id);
     });
 
-    if (others.length === 0) return { revokedCount: 0 };
-
-    await db.session.updateMany({
-      where: {
-        id: { in: others.map((o) => o.id) },
-      },
-      data: { revokedAt: new Date() },
-    });
-
-    for (const o of others) invalidateSessionCache(o.id);
-
-    await writeAudit(
-      tenantId,
-      actorUsername,
-      "REVOKE_OTHER_SESSIONS",
-      "Session",
-      undefined,
-      `Revoked access across ${others.length} other signed-in device session(s)`
-    );
-
-    return { revokedCount: others.length };
+    for (const sid of revokedIds) invalidateSessionCache(sid);
+    return { revokedCount: revokedIds.length };
   },
 
   async updateSettings(
@@ -668,17 +942,17 @@ export const adminService = {
     input: {
       collegeName?: string;
       cutoffTime?: string;
-      deptMapJson?: Record<string, string>;
+      deptMapJson?: unknown;
     }
   ) {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
-    const current = await getTenantConfigCached(tenantId);
+    const current = await getTenantConfigCached(tenantId, { bypassCache: true });
     if (!current) throw new ServiceError("College configuration not found", 404);
 
     const collegeName =
-      typeof input.collegeName === "string" && input.collegeName.trim()
-        ? input.collegeName.trim()
+      typeof input.collegeName === "string"
+        ? sanitizeCsvUnsafeText(input.collegeName) || current.collegeName
         : current.collegeName;
     const cutoffTime =
       typeof input.cutoffTime === "string" &&
@@ -686,54 +960,66 @@ export const adminService = {
         ? input.cutoffTime
         : current.cutoffTime;
 
-    const updated = await db.tenant.update({
-      where: { id: tenantId },
-      data: {
-        name: collegeName,
-        cutoffTime,
-        ...(input.deptMapJson ? { deptMapJson: input.deptMapJson } : {}),
-      },
-    });
+    const validatedDeptMap =
+      input.deptMapJson !== undefined
+        ? validateDeptMapInput(input.deptMapJson)
+        : undefined;
 
-    if (input.deptMapJson) {
-      const entries = Object.entries(input.deptMapJson);
-      for (const [code, name] of entries) {
-        if (!code || !name) continue;
-        await db.department.upsert({
-          where: { tenantId_code: { tenantId, code } },
-          update: { name: String(name).trim().toUpperCase(), isActive: true },
-          create: {
-            tenantId,
-            code,
-            name: String(name).trim().toUpperCase(),
-            isActive: true,
+    try {
+      const updated = await db.$transaction(async (tx) => {
+        const tenantRow = await tx.tenant.update({
+          where: { id: tenantId },
+          data: {
+            name: collegeName,
+            cutoffTime,
+            ...(validatedDeptMap ? { deptMapJson: validatedDeptMap } : {}),
           },
         });
-      }
-      const activeCodes = entries.map(([c]) => c);
-      await db.department.updateMany({
-        where: { code: { notIn: activeCodes } },
-        data: { isActive: false },
+
+        if (validatedDeptMap) {
+          const activeCodes = Object.keys(validatedDeptMap);
+          await tx.department.deleteMany({
+            where: { code: { notIn: activeCodes } },
+          });
+          // Clear conflicting names cleanly before re-upserting swapped codes
+          await tx.department.updateMany({
+            data: { isActive: true },
+          });
+          for (const [code, name] of Object.entries(validatedDeptMap)) {
+            await tx.department.upsert({
+              where: { tenantId_code: { tenantId, code } },
+              update: { name, isActive: true },
+              create: { tenantId, code, name, isActive: true },
+            });
+          }
+        }
+
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUsername,
+            action: "UPDATE_SETTINGS",
+            targetType: "CampusProfile",
+            targetId: tenantRow.slug,
+            details: {
+              summary: `Updated college config: cutoff=${cutoffTime}, name='${collegeName}'`,
+            },
+          },
+        });
+
+        return tenantRow;
       });
+
+      invalidateTenantConfigCache(tenantId);
+
+      return {
+        collegeName: updated.name,
+        cutoffTime: updated.cutoffTime,
+        deptMapJson: updated.deptMapJson,
+      };
+    } catch (err) {
+      mapPrismaError(err, { conflict: "Duplicate department code or name" });
     }
-
-    invalidateTenantConfigCache(tenantId);
-    await writeAudit(
-      tenantId,
-      actorUsername,
-      "UPDATE_SETTINGS",
-      "CampusProfile",
-      updated.slug,
-      `Updated college config: cutoff=${cutoffTime}, name='${collegeName}', departments=${Object.keys(
-        input.deptMapJson || {}
-      ).join("/")}`
-    );
-
-    return {
-      collegeName: updated.name,
-      cutoffTime: updated.cutoffTime,
-      deptMapJson: updated.deptMapJson,
-    };
   },
 
   async purgeOldRecords(tenantId: string, actorUsername: string) {
@@ -789,10 +1075,6 @@ export const adminService = {
     });
   },
 
-  /**
-   * Super Admin Database Explorer scoped to this campus. Never leaks tenantId or SaaS internals.
-   * Small & audit tables load immediately; bulk tables require at least one filter.
-   */
   async queryDatabase(tenantId: string, params: DbQueryParams) {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
@@ -823,6 +1105,8 @@ export const adminService = {
       );
     }
 
+    const takeLimit = 250;
+
     switch (params.table) {
       case "Student": {
         const rows = await db.student.findMany({
@@ -845,9 +1129,12 @@ export const adminService = {
             batchYear: true,
           },
           orderBy: [{ department: "asc" }, { regNo: "asc" }],
-          take: 250,
+          take: takeLimit + 1,
         });
-        return { rows };
+        return {
+          rows: rows.slice(0, takeLimit),
+          hasMore: rows.length > takeLimit,
+        };
       }
       case "GraduatedStudent": {
         const rows = await db.graduatedStudent.findMany({
@@ -871,9 +1158,12 @@ export const adminService = {
             graduatedAt: true,
           },
           orderBy: [{ batchYear: "desc" }, { regNo: "asc" }],
-          take: 250,
+          take: takeLimit + 1,
         });
-        return { rows };
+        return {
+          rows: rows.slice(0, takeLimit),
+          hasMore: rows.length > takeLimit,
+        };
       }
       case "LateEntry": {
         const rows = await db.lateEntry.findMany({
@@ -903,15 +1193,22 @@ export const adminService = {
             timestamp: true,
           },
           orderBy: { timestamp: "desc" },
-          take: 250,
+          take: takeLimit + 1,
         });
-        return { rows };
+        return {
+          rows: rows.slice(0, takeLimit),
+          hasMore: rows.length > takeLimit,
+        };
       }
       case "User": {
+        const validRoleFilter =
+          role && role !== "ALL" && TENANT_ROLES.has(role as Role)
+            ? (role as Role)
+            : undefined;
         const rows = await db.user.findMany({
           where: {
             ...(dept && dept !== "ALL" ? { department: dept } : {}),
-            ...(role && role !== "ALL" ? { role: role as Role } : {}),
+            ...(validRoleFilter ? { role: validRoleFilter } : {}),
             ...(search
               ? { username: { contains: search, mode: "insensitive" } }
               : {}),
@@ -924,9 +1221,9 @@ export const adminService = {
             createdAt: true,
           },
           orderBy: { createdAt: "asc" },
-          take: 200,
+          take: 201,
         });
-        return { rows };
+        return { rows: rows.slice(0, 200), hasMore: rows.length > 200 };
       }
       case "Department": {
         const rows = await db.department.findMany({
@@ -949,7 +1246,7 @@ export const adminService = {
           },
           orderBy: { code: "asc" },
         });
-        return { rows };
+        return { rows, hasMore: false };
       }
       case "Tenant": {
         const row = await db.tenant.findUnique({ where: { id: tenantId } });
@@ -965,6 +1262,7 @@ export const adminService = {
                 },
               ]
             : [],
+          hasMore: false,
         };
       }
       case "AuditLog": {
@@ -990,9 +1288,9 @@ export const adminService = {
             createdAt: true,
           },
           orderBy: { createdAt: "desc" },
-          take: 100,
+          take: 101,
         });
-        return { rows };
+        return { rows: rows.slice(0, 100), hasMore: rows.length > 100 };
       }
       default:
         throw new ServiceError("Unsupported table", 400);
@@ -1007,97 +1305,202 @@ export const adminService = {
   ) {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
+    const maxBatchYear = getISTParts().year + 1;
 
-    if (table === "Student") {
-      const regNo = String(payload.regNo || "").trim();
-      const department = String(payload.department || "").trim().toUpperCase();
-      const name = String(payload.name || "").trim().toUpperCase();
-      const batchYear = Number(payload.batchYear);
-      if (!/^\d{12}$/.test(regNo) || !department || !name) {
-        throw new ServiceError(
-          "Valid regNo, department, and name required",
-          400
-        );
+    try {
+      if (table === "Student") {
+        const regNo = String(payload.regNo || "").trim();
+        const department = String(payload.department || "").trim().toUpperCase();
+        const name = sanitizeCsvUnsafeText(String(payload.name || "")).toUpperCase();
+
+        if (!/^\d{12}$/.test(regNo) || !department || !name) {
+          throw new ServiceError(
+            "Valid regNo, department, and non-empty Student Name are required",
+            400
+          );
+        }
+
+        let batchYearUpdate: number | undefined;
+        if (
+          payload.batchYear !== undefined &&
+          String(payload.batchYear).trim() !== ""
+        ) {
+          const parsedBatch = Number(payload.batchYear);
+          if (
+            !Number.isInteger(parsedBatch) ||
+            parsedBatch < 2000 ||
+            parsedBatch > maxBatchYear
+          ) {
+            throw new ServiceError(
+              `Batch Year must be an integer between 2000 and ${maxBatchYear}`,
+              400
+            );
+          }
+          batchYearUpdate = parsedBatch;
+        }
+
+        const updated = await db.$transaction(async (tx) => {
+          const row = await tx.student.update({
+            where: {
+              tenantId_regNo_department: { tenantId, regNo, department },
+            },
+            data: {
+              name,
+              ...(batchYearUpdate !== undefined
+                ? { batchYear: batchYearUpdate }
+                : {}),
+            },
+            select: {
+              regNo: true,
+              name: true,
+              department: true,
+              batchYear: true,
+            },
+          });
+          await tx.auditLog.create({
+            data: {
+              tenantId,
+              actorUsername,
+              action: "DB_UPDATE_STUDENT",
+              targetType: "Student",
+              targetId: regNo,
+              details: {
+                summary: `Updated Student ${regNo} (${department}) → name='${name}'`,
+              },
+            },
+          });
+          return row;
+        });
+        return updated;
       }
-      const updated = await db.student.update({
-        where: {
-          tenantId_regNo_department: { tenantId, regNo, department },
-        },
-        data: { name, ...(!Number.isNaN(batchYear) ? { batchYear } : {}) },
-        select: { regNo: true, name: true, department: true, batchYear: true },
-      });
-      await writeAudit(
-        tenantId,
-        actorUsername,
-        "DB_UPDATE_STUDENT",
-        "Student",
-        regNo,
-        `Updated Student ${regNo} (${department}) → name='${name}'`
-      );
-      return updated;
-    }
 
-    if (table === "LateEntry") {
-      const id = String(payload.id || "");
-      const existing = await db.lateEntry.findFirst({ where: { id } });
-      if (!existing) throw new ServiceError("Late entry not found", 404);
+      if (table === "LateEntry") {
+        const id = String(payload.id || "").trim();
+        if (!id) throw new ServiceError("Entry id is required", 400);
 
-      const studentName = String(payload.studentName || "")
-        .trim()
-        .toUpperCase();
-      const department = String(payload.department || "")
-        .trim()
-        .toUpperCase();
-      const minutesLate = Number(payload.minutesLate);
-      const updated = await db.lateEntry.update({
-        where: { id },
-        data: {
-          ...(studentName ? { studentName } : {}),
-          ...(department ? { department } : {}),
-          ...(!Number.isNaN(minutesLate) ? { minutesLate } : {}),
-        },
-        select: {
-          id: true,
-          regNo: true,
-          studentName: true,
-          department: true,
-          yearOfStudy: true,
-          dateKey: true,
-          minutesLate: true,
-          entryReason: true,
-          recordedBy: true,
-          timestamp: true,
-        },
-      });
-      await writeAudit(
-        tenantId,
-        actorUsername,
-        "DB_UPDATE_LATE_ENTRY",
-        "LateEntry",
-        id,
-        `Updated LateEntry ${updated.regNo} (${updated.dateKey}) → name='${updated.studentName}', late=${updated.minutesLate}m`
-      );
-      return updated;
-    }
+        const studentName = sanitizeCsvUnsafeText(
+          String(payload.studentName || "")
+        ).toUpperCase();
+        const department = sanitizeCsvUnsafeText(
+          String(payload.department || "")
+        ).toUpperCase();
+        const minutesRaw = String(payload.minutesLate ?? "").trim();
 
-    if (table === "Department") {
-      const code = String(payload.code || "").trim();
-      const name = String(payload.name || "").trim().toUpperCase();
-      const isActive = Boolean(payload.isActive);
-      const updated = await db.department.update({
-        where: { tenantId_code: { tenantId, code } },
-        data: { name, isActive },
-        select: { code: true, name: true, isActive: true, createdAt: true },
+        if (!studentName || !department || !minutesRaw) {
+          throw new ServiceError(
+            "Student Name, Department, and Minutes Late are required",
+            400
+          );
+        }
+        const minutesLate = Number(minutesRaw);
+        if (
+          !Number.isInteger(minutesLate) ||
+          minutesLate < 0 ||
+          minutesLate > 1440
+        ) {
+          throw new ServiceError(
+            "Minutes Late must be an integer between 0 and 1440",
+            400
+          );
+        }
+
+        const updated = await db.$transaction(async (tx) => {
+          const existing = await tx.lateEntry.findFirst({ where: { id } });
+          if (!existing) throw new ServiceError("Late entry not found", 404);
+
+          const row = await tx.lateEntry.update({
+            where: { id },
+            data: { studentName, department, minutesLate },
+            select: {
+              id: true,
+              regNo: true,
+              studentName: true,
+              department: true,
+              yearOfStudy: true,
+              dateKey: true,
+              minutesLate: true,
+              entryReason: true,
+              recordedBy: true,
+              timestamp: true,
+            },
+          });
+          await tx.auditLog.create({
+            data: {
+              tenantId,
+              actorUsername,
+              action: "DB_UPDATE_LATE_ENTRY",
+              targetType: "LateEntry",
+              targetId: id,
+              details: {
+                summary: `Updated LateEntry ${row.regNo} (${row.dateKey}) → name='${row.studentName}', late=${row.minutesLate}m`,
+              },
+            },
+          });
+          return row;
+        });
+        return updated;
+      }
+
+      if (table === "Department") {
+        const code = String(payload.code || "").trim();
+        const name = sanitizeCsvUnsafeText(
+          String(payload.name || "")
+        ).toUpperCase();
+        if (!/^\d{3}$/.test(code) || !name) {
+          throw new ServiceError(
+            "Valid 3-digit code and non-empty department name required",
+            400
+          );
+        }
+        const isActive =
+          payload.isActive === undefined
+            ? true
+            : parseStrictBoolean(payload.isActive);
+
+        const updated = await db.$transaction(async (tx) => {
+          const row = await tx.department.update({
+            where: { tenantId_code: { tenantId, code } },
+            data: { name, isActive },
+            select: { code: true, name: true, isActive: true, createdAt: true },
+          });
+
+          const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
+          const currentMap = isPlainRecord(tenant?.deptMapJson)
+            ? { ...(tenant!.deptMapJson as Record<string, string>) }
+            : {};
+          if (isActive) {
+            currentMap[code] = name;
+          } else {
+            delete currentMap[code];
+          }
+          await tx.tenant.update({
+            where: { id: tenantId },
+            data: { deptMapJson: currentMap },
+          });
+
+          await tx.auditLog.create({
+            data: {
+              tenantId,
+              actorUsername,
+              action: "DB_UPDATE_DEPARTMENT",
+              targetType: "Department",
+              targetId: code,
+              details: {
+                summary: `Updated Department ${code} → '${name}' (active=${isActive})`,
+              },
+            },
+          });
+          return row;
+        });
+
+        invalidateTenantConfigCache(tenantId);
+        return updated;
+      }
+    } catch (err) {
+      mapPrismaError(err, {
+        notFound: `${table} record not found`,
+        conflict: `Duplicate value conflicts with an existing ${table} record`,
       });
-      await writeAudit(
-        tenantId,
-        actorUsername,
-        "DB_UPDATE_DEPARTMENT",
-        "Department",
-        code,
-        `Updated Department ${code} → '${name}' (active=${isActive})`
-      );
-      return updated;
     }
 
     throw new ServiceError(`Direct edit not supported for ${table}`, 400);
@@ -1113,82 +1516,124 @@ export const adminService = {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
 
-    if (table === "Student") {
-      const regNo = key.regNo || "";
-      const department = key.department || "";
-      await db.student.delete({
-        where: {
-          tenantId_regNo_department: { tenantId, regNo, department },
-        },
-      });
-      await writeAudit(
-        tenantId,
-        actorUsername,
-        "DB_DELETE_STUDENT",
-        "Student",
-        regNo,
-        `Deleted student ${regNo} (${department}) from Student table`
-      );
-      return { ok: true };
-    }
+    try {
+      if (table === "Student") {
+        const regNo = key.regNo || "";
+        const department = key.department || "";
+        await db.$transaction(async (tx) => {
+          await tx.student.delete({
+            where: {
+              tenantId_regNo_department: { tenantId, regNo, department },
+            },
+          });
+          await tx.auditLog.create({
+            data: {
+              tenantId,
+              actorUsername,
+              action: "DB_DELETE_STUDENT",
+              targetType: "Student",
+              targetId: regNo,
+              details: {
+                summary: `Deleted student ${regNo} (${department}) from Student table`,
+              },
+            },
+          });
+        });
+        return { ok: true };
+      }
 
-    if (table === "GraduatedStudent") {
-      const regNo = key.regNo || "";
-      await db.graduatedStudent.delete({
-        where: { tenantId_regNo: { tenantId, regNo } },
-      });
-      await writeAudit(
-        tenantId,
-        actorUsername,
-        "DB_DELETE_GRADUATED",
-        "GraduatedStudent",
-        regNo,
-        `Deleted graduated student ${regNo}`
-      );
-      return { ok: true };
-    }
+      if (table === "GraduatedStudent") {
+        const regNo = key.regNo || "";
+        const department = key.department || "";
+        await db.$transaction(async (tx) => {
+          await tx.graduatedStudent.delete({
+            where: {
+              tenantId_regNo_department: { tenantId, regNo, department },
+            },
+          });
+          await tx.auditLog.create({
+            data: {
+              tenantId,
+              actorUsername,
+              action: "DB_DELETE_GRADUATED",
+              targetType: "GraduatedStudent",
+              targetId: regNo,
+              details: {
+                summary: `Deleted graduated student ${regNo} (${department})`,
+              },
+            },
+          });
+        });
+        return { ok: true };
+      }
 
-    if (table === "LateEntry") {
-      const id = key.id || "";
-      const existing = await db.lateEntry.findFirst({ where: { id } });
-      if (!existing) throw new ServiceError("Late entry not found", 404);
+      if (table === "LateEntry") {
+        const id = key.id || "";
+        await db.$transaction(async (tx) => {
+          const existing = await tx.lateEntry.findFirst({ where: { id } });
+          if (!existing) throw new ServiceError("Late entry not found", 404);
+          const del = await tx.lateEntry.delete({ where: { id } });
+          await tx.auditLog.create({
+            data: {
+              tenantId,
+              actorUsername,
+              action: "DB_DELETE_LATE_ENTRY",
+              targetType: "LateEntry",
+              targetId: id,
+              details: {
+                summary: `Deleted LateEntry for ${del.regNo} (${del.studentName}) on ${del.dateKey}`,
+              },
+            },
+          });
+        });
+        return { ok: true };
+      }
 
-      const del = await db.lateEntry.delete({ where: { id } });
-      await writeAudit(
-        tenantId,
-        actorUsername,
-        "DB_DELETE_LATE_ENTRY",
-        "LateEntry",
-        id,
-        `Deleted LateEntry for ${del.regNo} (${del.studentName}) on ${del.dateKey}`
-      );
-      return { ok: true };
-    }
+      if (table === "User") {
+        await adminService.deleteUser(
+          tenantId,
+          actorUsername,
+          key.id || "",
+          actingUserId
+        );
+        return { ok: true };
+      }
 
-    if (table === "User") {
-      await adminService.deleteUser(
-        tenantId,
-        actorUsername,
-        key.id || "",
-        actingUserId
-      );
-      return { ok: true };
-    }
-
-    if (table === "Department") {
-      const code = key.code || "";
-      await db.department.delete({
-        where: { tenantId_code: { tenantId, code } },
-      });
-      await writeAudit(
-        tenantId,
-        actorUsername,
-        "DB_DELETE_DEPARTMENT",
-        "Department",
-        code,
-        `Deleted Department ${code}`
-      );
-      return { ok: true };
+      if (table === "Department") {
+        const code = key.code || "";
+        await db.$transaction(async (tx) => {
+          await tx.department.delete({
+            where: { tenantId_code: { tenantId, code } },
+          });
+          const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
+          if (tenant && isPlainRecord(tenant.deptMapJson)) {
+            const nextMap = { ...(tenant.deptMapJson as Record<string, string>) };
+            delete nextMap[code];
+            if (Object.keys(nextMap).length > 0) {
+              await tx.tenant.update({
+                where: { id: tenantId },
+                data: { deptMapJson: nextMap },
+              });
+            }
+          }
+          await tx.auditLog.create({
+            data: {
+              tenantId,
+              actorUsername,
+              action: "DB_DELETE_DEPARTMENT",
+              targetType: "Department",
+              targetId: code,
+              details: {
+                summary: `Deleted Department ${code}`,
+              },
+            },
+          });
+        });
+        invalidateTenantConfigCache(tenantId);
+        return { ok: true };
+      }
+    } catch (err) {
+      mapPrismaError(err, { notFound: `${table} record not found` });
     }
 
     throw new ServiceError(`Direct delete not supported for ${table}`, 400);

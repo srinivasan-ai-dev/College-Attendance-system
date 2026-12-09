@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Building2,
   Plus,
@@ -17,8 +17,13 @@ import {
   Activity,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
+  Laptop,
+  Smartphone,
+  ShieldOff,
   X,
 } from "lucide-react";
+import { ApiFetchError, apiFetch } from "@/lib/apiClient";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 import { PasswordInput } from "@/features/shared/PasswordInput";
 
@@ -69,6 +74,16 @@ interface TenantAdminRow {
   createdAt: string;
 }
 
+interface CeoSessionRow {
+  id: string;
+  deviceName: string;
+  ipAddress: string;
+  lastSeenAt: string;
+  createdAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
 const PLAN_PRESETS: Record<
   string,
   { maxStudents: number; maxUsers: number }
@@ -86,6 +101,21 @@ function slugifyName(name: string): string {
     .slice(0, 30);
 }
 
+function formatISTDateTime(value: unknown): string {
+  if (!value) return "—";
+  const d = new Date(String(value));
+  if (Number.isNaN(d.getTime())) return String(value);
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(d);
+}
+
 export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
   const [summary, setSummary] = useState<PlatformSummary>({
     totalTenants: 0,
@@ -97,11 +127,12 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
   });
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
+  const [ceoSessions, setCeoSessions] = useState<CeoSessionRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [activeTab, setActiveTab] = useState<"tenants" | "onboard" | "audit">(
-    "tenants"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "tenants" | "onboard" | "audit" | "account"
+  >("tenants");
   const [banner, setBanner] = useState<{
     type: "success" | "error";
     text: string;
@@ -150,40 +181,111 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
   const [deleteConfirmSlug, setDeleteConfirmSlug] = useState("");
   const [deletingBusy, setDeletingBusy] = useState(false);
 
-  const showBanner = (type: "success" | "error", text: string) => {
-    setBanner({ type, text });
-    setTimeout(() => setBanner(null), 4500);
-  };
+  // CEO Account Password Form
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [nextCeoPassword, setNextCeoPassword] = useState("");
+  const [confirmCeoPassword, setConfirmCeoPassword] = useState("");
 
-  const loadOverview = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    try {
-      const res = await fetch("/api/ceo/overview", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        setSummary(data.summary);
-        setTenants(data.tenants || []);
-        setAuditLogs(data.auditLogs || []);
+  const mountedRef = useRef(true);
+  const bannerTimerRef = useRef<number | null>(null);
+  const overviewAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      overviewAbortRef.current?.abort();
+      if (bannerTimerRef.current !== null) {
+        window.clearTimeout(bannerTimerRef.current);
       }
-    } finally {
-      if (!silent) setLoading(false);
-    }
+    };
   }, []);
 
   useEffect(() => {
-    loadOverview(false);
+    if ((!editingTenant && !resetTenant && !deletingTenant) || confirmState) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (deletingTenant && !deletingBusy) setDeletingTenant(null);
+        else if (editingTenant) setEditingTenant(null);
+        else if (resetTenant) setResetTenant(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editingTenant, resetTenant, deletingTenant, deletingBusy, confirmState]);
+
+  const showBanner = useCallback((type: "success" | "error", text: string) => {
+    if (!mountedRef.current) return;
+    setBanner({ type, text });
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current);
+    }
+    bannerTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) setBanner(null);
+    }, 4500);
+  }, []);
+
+  const loadOverview = useCallback(
+    async (silent = false) => {
+      overviewAbortRef.current?.abort();
+      const controller = new AbortController();
+      overviewAbortRef.current = controller;
+
+      if (!silent) setLoading(true);
+      try {
+        const [overviewData, sessionsData] = await Promise.all([
+          apiFetch<{
+            summary: PlatformSummary;
+            tenants?: TenantRow[];
+            auditLogs?: AuditLogRow[];
+          }>("/api/ceo/overview", {
+            signal: controller.signal,
+            timeoutMs: 12000,
+          }),
+          apiFetch<{ sessions?: CeoSessionRow[] }>("/api/ceo/sessions", {
+            signal: controller.signal,
+            timeoutMs: 12000,
+          }),
+        ]);
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setSummary(overviewData.summary);
+        setTenants(overviewData.tenants || []);
+        setAuditLogs(overviewData.auditLogs || []);
+        setCeoSessions(sessionsData.sessions || []);
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        if (err instanceof ApiFetchError && err.redirected) return;
+        if (!silent) {
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to load platform data."
+          );
+        }
+      } finally {
+        if (mountedRef.current && !silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [showBanner]
+  );
+
+  useEffect(() => {
+    void loadOverview(false);
   }, [loadOverview]);
 
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState === "visible") {
-        loadOverview(true);
+        void loadOverview(true);
       }
     };
-    const interval = setInterval(refresh, 10000);
+    const interval = window.setInterval(refresh, 10000);
     document.addEventListener("visibilitychange", refresh);
     return () => {
-      clearInterval(interval);
+      window.clearInterval(interval);
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [loadOverview]);
@@ -214,37 +316,41 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
       description: `Provision isolated workspace for "${name}" (code: ${slug}) on ${newPlan} plan (${newMaxStudents} max students, ${newMaxUsers} max users) with Super Admin "${newAdminUsername.trim()}"?`,
       confirmLabel: "Create College Workspace",
       onConfirm: async () => {
-        const res = await fetch("/api/ceo/tenants", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name,
-            slug,
-            cutoffTime: newCutoff,
-            plan: newPlan,
-            maxStudents: Number(newMaxStudents),
-            maxUsers: Number(newMaxUsers),
-            expiresAt: newExpiresAt ? newExpiresAt : null,
-            adminUsername: newAdminUsername.trim(),
-            adminPassword: newAdminPassword,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showBanner("error", data.error || "Failed to provision college");
-          return;
+        try {
+          const data = await apiFetch<{ tenant: TenantRow }>("/api/ceo/tenants", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name,
+              slug,
+              cutoffTime: newCutoff,
+              plan: newPlan,
+              maxStudents: Number(newMaxStudents),
+              maxUsers: Number(newMaxUsers),
+              expiresAt: newExpiresAt ? newExpiresAt : null,
+              adminUsername: newAdminUsername.trim(),
+              adminPassword: newAdminPassword,
+            }),
+            timeoutMs: 15000,
+          });
+          showBanner(
+            "success",
+            `Onboarded "${data.tenant.name}" (Code: ${data.tenant.slug}).`
+          );
+          setNewName("");
+          setNewSlug("");
+          setSlugTouched(false);
+          setNewAdminPassword("");
+          setNewExpiresAt("");
+          setActiveTab("tenants");
+          await loadOverview(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to provision college."
+          );
         }
-        showBanner(
-          "success",
-          `Onboarded "${data.tenant.name}" (Code: ${data.tenant.slug}).`
-        );
-        setNewName("");
-        setNewSlug("");
-        setSlugTouched(false);
-        setNewAdminPassword("");
-        setNewExpiresAt("");
-        setActiveTab("tenants");
-        await loadOverview(true);
       },
     });
   };
@@ -259,21 +365,25 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
       confirmLabel: nextActive ? "Activate College" : "Suspend College",
       destructive: !nextActive,
       onConfirm: async () => {
-        const res = await fetch("/api/ceo/tenants", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ tenantId: t.id, isActive: nextActive }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showBanner("error", data.error || "Failed to update college status");
-          return;
+        try {
+          await apiFetch("/api/ceo/tenants", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tenantId: t.id, isActive: nextActive }),
+            timeoutMs: 12000,
+          });
+          showBanner(
+            "success",
+            `${nextActive ? "Activated" : "Suspended"} "${t.name}" (${t.slug}).`
+          );
+          await loadOverview(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to update college status."
+          );
         }
-        showBanner(
-          "success",
-          `${nextActive ? "Activated" : "Suspended"} "${t.name}" (${t.slug}).`
-        );
-        await loadOverview(true);
       },
     });
   };
@@ -292,33 +402,38 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
     e.preventDefault();
     if (!editingTenant) return;
     const target = editingTenant;
-    setEditingTenant(null);
+    const payload = {
+      tenantId: target.id,
+      name: editName.trim(),
+      plan: editPlan,
+      maxStudents: Number(editMaxStudents),
+      maxUsers: Number(editMaxUsers),
+      cutoffTime: editCutoff,
+      expiresAt: editExpiresAt ? editExpiresAt : null,
+    };
 
     setConfirmState({
       title: "Update College Plan & Quotas",
-      description: `Apply updated plan (${editPlan}), student quota (${editMaxStudents}), user quota (${editMaxUsers}), and settings to "${target.name}" (${target.slug})?`,
+      description: `Apply updated plan (${payload.plan}), student quota (${payload.maxStudents}), user quota (${payload.maxUsers}), and settings to "${target.name}" (${target.slug})?`,
       confirmLabel: "Save Changes",
       onConfirm: async () => {
-        const res = await fetch("/api/ceo/tenants", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            tenantId: target.id,
-            name: editName.trim(),
-            plan: editPlan,
-            maxStudents: Number(editMaxStudents),
-            maxUsers: Number(editMaxUsers),
-            cutoffTime: editCutoff,
-            expiresAt: editExpiresAt ? editExpiresAt : null,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showBanner("error", data.error || "Update failed");
-          return;
+        try {
+          await apiFetch("/api/ceo/tenants", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+            timeoutMs: 12000,
+          });
+          setEditingTenant(null);
+          showBanner("success", `Updated "${target.name}" (${target.slug}).`);
+          await loadOverview(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Update failed."
+          );
         }
-        showBanner("success", `Updated "${target.name}" (${target.slug}).`);
-        await loadOverview(true);
       },
     });
   };
@@ -330,59 +445,72 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
     setSelectedAdminId("");
     setLoadingAdmins(true);
     try {
-      const res = await fetch(
+      const data = await apiFetch<{ admins?: TenantAdminRow[] }>(
         `/api/ceo/tenants/admins?tenantId=${encodeURIComponent(t.id)}`,
-        { cache: "no-store" }
+        { timeoutMs: 12000 }
       );
-      if (res.ok) {
-        const data = await res.json();
-        const admins: TenantAdminRow[] = data.admins || [];
-        setTenantAdmins(admins);
-        if (admins.length > 0) setSelectedAdminId(admins[0].id);
-      }
+      if (!mountedRef.current) return;
+      const admins = data.admins || [];
+      setTenantAdmins(admins);
+      if (admins.length > 0) setSelectedAdminId(admins[0].id);
+    } catch (err) {
+      if (err instanceof ApiFetchError && err.redirected) return;
+      showBanner(
+        "error",
+        err instanceof Error ? err.message : "Failed to load college admins."
+      );
     } finally {
-      setLoadingAdmins(false);
+      if (mountedRef.current) setLoadingAdmins(false);
     }
   };
 
   const requestResetAdminPassword = (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetTenant || !selectedAdminId || resetNewPassword.length < 6) {
-      showBanner("error", "Select an Admin/Dean account and enter min 6-char password.");
+      showBanner(
+        "error",
+        "Select an Admin/Dean account and enter min 6-char password."
+      );
       return;
     }
     const t = resetTenant;
     const targetUser = tenantAdmins.find((a) => a.id === selectedAdminId);
+    const adminId = selectedAdminId;
     const pwd = resetNewPassword;
-    setResetTenant(null);
 
     setConfirmState({
       title: "Confirm Emergency Password Reset",
       description: `Reset password for ${targetUser?.role || "Admin"} "${
         targetUser?.username || ""
-      }" at "${t.name}" (${t.slug})? This event is recorded in both Platform and College Audit Logs.`,
+      }" at "${t.name}" (${t.slug})? All existing sessions for that user will be revoked.`,
       confirmLabel: "Reset Password",
       destructive: true,
       onConfirm: async () => {
-        const res = await fetch("/api/ceo/tenants/admins", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            tenantId: t.id,
-            userId: selectedAdminId,
-            password: pwd,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showBanner("error", data.error || "Password reset failed");
-          return;
+        try {
+          await apiFetch("/api/ceo/tenants/admins", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId: t.id,
+              userId: adminId,
+              password: pwd,
+            }),
+            timeoutMs: 12000,
+          });
+          setResetTenant(null);
+          setResetNewPassword("");
+          showBanner(
+            "success",
+            `Password reset for "${targetUser?.username}" (${t.slug}).`
+          );
+          await loadOverview(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Password reset failed."
+          );
         }
-        showBanner(
-          "success",
-          `Password reset for "${targetUser?.username}" (${t.slug}).`
-        );
-        await loadOverview(true);
       },
     });
   };
@@ -392,19 +520,15 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
     if (!deletingTenant) return;
     setDeletingBusy(true);
     try {
-      const res = await fetch("/api/ceo/tenants", {
+      await apiFetch("/api/ceo/tenants", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tenantId: deletingTenant.id,
           confirmSlug: deleteConfirmSlug.trim().toLowerCase(),
         }),
+        timeoutMs: 25000,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        showBanner("error", data.error || "Delete failed");
-        return;
-      }
       showBanner(
         "success",
         `Permanently deleted "${deletingTenant.name}" (${deletingTenant.slug}).`
@@ -412,8 +536,106 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
       setDeletingTenant(null);
       setDeleteConfirmSlug("");
       await loadOverview(true);
+    } catch (err) {
+      if (err instanceof ApiFetchError && err.redirected) return;
+      showBanner(
+        "error",
+        err instanceof Error ? err.message : "Delete failed."
+      );
     } finally {
-      setDeletingBusy(false);
+      if (mountedRef.current) setDeletingBusy(false);
+    }
+  };
+
+  const requestChangeCeoPassword = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (nextCeoPassword.length < 6) {
+      showBanner("error", "New password must be at least 6 characters.");
+      return;
+    }
+    if (nextCeoPassword !== confirmCeoPassword) {
+      showBanner("error", "New password and confirmation do not match.");
+      return;
+    }
+    const currPwd = currentPassword;
+    const nextPwd = nextCeoPassword;
+
+    setConfirmState({
+      title: "Update CEO Password",
+      description:
+        "Changing your password will immediately sign out all other active CEO device sessions. Continue?",
+      confirmLabel: "Change Password",
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await apiFetch("/api/auth/password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              currentPassword: currPwd,
+              newPassword: nextPwd,
+            }),
+            timeoutMs: 12000,
+          });
+          setCurrentPassword("");
+          setNextCeoPassword("");
+          setConfirmCeoPassword("");
+          showBanner(
+            "success",
+            "CEO password updated and other device sessions revoked."
+          );
+          await loadOverview(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Password change failed."
+          );
+        }
+      },
+    });
+  };
+
+  const requestRevokeCeoSession = (s: CeoSessionRow) => {
+    setConfirmState({
+      title: "Revoke CEO Session",
+      description: `Revoke CEO access key on ${s.deviceName} [${s.ipAddress}]? That device will be logged out immediately.`,
+      confirmLabel: "Revoke Session",
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await apiFetch(`/api/ceo/sessions?id=${encodeURIComponent(s.id)}`, {
+            method: "DELETE",
+            timeoutMs: 12000,
+          });
+          showBanner("success", `Revoked CEO session on ${s.deviceName}.`);
+          await loadOverview(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to revoke session."
+          );
+        }
+      },
+    });
+  };
+
+  const handleCopyLoginUrl = async (slug: string) => {
+    const url = `${window.location.origin}/login?college=${encodeURIComponent(
+      slug
+    )}`;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard API unavailable");
+      }
+      await navigator.clipboard.writeText(url);
+      showBanner("success", `Copied login URL for ${slug}`);
+    } catch {
+      showBanner(
+        "error",
+        `Clipboard blocked — manual URL: /login?college=${slug}`
+      );
     }
   };
 
@@ -445,10 +667,10 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
 
         <button
           type="button"
-          onClick={() => loadOverview(false)}
+          onClick={() => void loadOverview(false)}
           className="btn-white self-start inline-flex h-9 items-center gap-1.5 px-3 text-xs"
         >
-          <RefreshCw className="h-3.5 w-3.5" />
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>Refresh</span>
         </button>
       </div>
@@ -470,7 +692,6 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
         </div>
       )}
 
-      {/* Platform KPIs */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="bw-card p-4">
           <div className="flex items-center justify-between text-xs text-[#3F3F46]">
@@ -523,7 +744,6 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
         </div>
       </div>
 
-      {/* Navigation Tabs */}
       <div className="bw-card inline-flex flex-wrap gap-1 p-1">
         {[
           {
@@ -540,6 +760,11 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
             id: "audit" as const,
             icon: ShieldAlert,
             label: "Platform Audit Log",
+          },
+          {
+            id: "account" as const,
+            icon: ShieldCheck,
+            label: `Account & Security (${ceoSessions.length})`,
           },
         ].map(({ id, icon: Icon, label }) => (
           <button
@@ -558,7 +783,6 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
         ))}
       </div>
 
-      {/* Tab 1: Colleges List */}
       {activeTab === "tenants" && (
         <div className="bw-card overflow-hidden">
           <div className="flex flex-col gap-3 border-b border-[#E5E7EB] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
@@ -632,16 +856,7 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
                             </code>
                             <button
                               type="button"
-                              onClick={() => {
-                                const url = `${window.location.origin}/login?college=${encodeURIComponent(
-                                  t.slug
-                                )}`;
-                                navigator.clipboard?.writeText(url).catch(() => {});
-                                showBanner(
-                                  "success",
-                                  `Copied login URL for ${t.slug}`
-                                );
-                              }}
+                              onClick={() => void handleCopyLoginUrl(t.slug)}
                               className="inline-flex items-center gap-1 text-xs text-[#3F3F46] hover:text-[#09090B]"
                               title="Copy college login URL"
                             >
@@ -701,7 +916,7 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
                             </button>
                             <button
                               type="button"
-                              onClick={() => openSupportResetModal(t)}
+                              onClick={() => void openSupportResetModal(t)}
                               className="btn-white inline-flex h-8 items-center gap-1 px-2.5 text-xs"
                               title="Reset College Admin / Dean password"
                             >
@@ -746,7 +961,6 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
         </div>
       )}
 
-      {/* Tab 2: Onboard College */}
       {activeTab === "onboard" && (
         <form
           onSubmit={requestCreateTenant}
@@ -916,7 +1130,6 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
         </form>
       )}
 
-      {/* Tab 3: Platform Audit Log */}
       {activeTab === "audit" && (
         <div className="bw-card overflow-hidden">
           <div className="border-b border-[#E5E7EB] px-4 py-3.5">
@@ -931,7 +1144,9 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
                   <th className="px-4 py-2.5 font-medium">Actor</th>
                   <th className="px-4 py-2.5 font-medium">Action</th>
                   <th className="px-4 py-2.5 font-medium">What Happened</th>
-                  <th className="px-4 py-2.5 font-medium text-right">Time</th>
+                  <th className="px-4 py-2.5 font-medium text-right">
+                    Time (IST)
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
@@ -958,7 +1173,7 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
                           `${log.action} (${log.targetId || log.targetType})`}
                       </td>
                       <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-xs text-[#3F3F46]">
-                        {new Date(log.createdAt).toLocaleString()}
+                        {formatISTDateTime(log.createdAt)}
                       </td>
                     </tr>
                   ))
@@ -969,10 +1184,161 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
         </div>
       )}
 
-      {/* Edit Plan & Quotas Modal */}
-      {editingTenant && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
-          <div className="bw-card w-full max-w-md p-6">
+      {activeTab === "account" && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <form
+            onSubmit={requestChangeCeoPassword}
+            className="bw-card lg:col-span-5 p-5 space-y-4 self-start"
+          >
+            <div>
+              <h2 className="text-sm font-semibold text-[#09090B]">
+                Change CEO Password
+              </h2>
+              <p className="mt-0.5 text-xs text-[#3F3F46]">
+                Updating your password automatically revokes all other active CEO device keys.
+              </p>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+                Current Password
+              </label>
+              <PasswordInput
+                required
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={setCurrentPassword}
+                placeholder="Enter current password"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+                New Password (6–72 chars)
+              </label>
+              <PasswordInput
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={nextCeoPassword}
+                onChange={setNextCeoPassword}
+                placeholder="Enter strong new password"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+                Confirm New Password
+              </label>
+              <PasswordInput
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={confirmCeoPassword}
+                onChange={setConfirmCeoPassword}
+                placeholder="Re-enter new password"
+              />
+            </div>
+
+            <button type="submit" className="btn-black h-10 w-full text-xs">
+              Update CEO Password
+            </button>
+          </form>
+
+          <div className="bw-card lg:col-span-7 overflow-hidden">
+            <div className="border-b border-[#E5E7EB] px-4 py-3.5">
+              <h2 className="text-sm font-semibold text-[#09090B]">
+                Active CEO Device Sessions ({ceoSessions.length})
+              </h2>
+              <p className="text-xs text-[#3F3F46]">
+                Inspect and revoke active CEO keys across browsers and devices
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                    <th className="px-4 py-3 font-medium">Device</th>
+                    <th className="px-4 py-3 font-medium">IP Address</th>
+                    <th className="px-4 py-3 font-medium">Last Active (IST)</th>
+                    <th className="px-4 py-3 font-medium text-right">Key</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E7EB]">
+                  {ceoSessions.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={4}
+                        className="px-4 py-8 text-center text-xs text-[#3F3F46]"
+                      >
+                        No active CEO sessions found.
+                      </td>
+                    </tr>
+                  ) : (
+                    ceoSessions.map((s) => {
+                      const isMobile = /Android|iPhone|iPad/i.test(s.deviceName);
+                      return (
+                        <tr key={s.id} className="hover:bg-[#FAFAFA]">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-2 font-medium text-[#09090B]">
+                              {isMobile ? (
+                                <Smartphone className="h-4 w-4 text-[#3F3F46] shrink-0" />
+                              ) : (
+                                <Laptop className="h-4 w-4 text-[#3F3F46] shrink-0" />
+                              )}
+                              <span>{s.deviceName}</span>
+                              {s.isCurrent && (
+                                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                                  This Device
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                            {s.ipAddress}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                            {formatISTDateTime(s.lastSeenAt)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            {s.isCurrent ? (
+                              <span className="text-xs font-medium text-[#3F3F46]">
+                                Active
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => requestRevokeCeoSession(s)}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-medium text-red-700 hover:bg-red-100"
+                              >
+                                <ShieldOff className="h-3.5 w-3.5" />
+                                <span>Revoke</span>
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingTenant && !confirmState && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingTenant(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="bw-card w-full max-w-md p-6"
+          >
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-base font-semibold text-[#09090B]">
                 Edit {editingTenant.slug}
@@ -1075,10 +1441,18 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
         </div>
       )}
 
-      {/* Support: Reset College Admin Password Modal */}
-      {resetTenant && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
-          <div className="bw-card w-full max-w-md p-6">
+      {resetTenant && !confirmState && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setResetTenant(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="bw-card w-full max-w-md p-6"
+          >
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-base font-semibold text-[#09090B]">
                 Support Reset · {resetTenant.slug}
@@ -1147,16 +1521,27 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
         </div>
       )}
 
-      {/* Delete Tenant Confirmation Modal (type slug to confirm) */}
       {deletingTenant && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
-          <div className="bw-card border-red-200 w-full max-w-md p-6">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (!deletingBusy && e.target === e.currentTarget) {
+              setDeletingTenant(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="bw-card border-red-200 w-full max-w-md p-6"
+          >
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-base font-semibold text-red-700">
                 Delete College Permanently
               </h3>
               <button
                 type="button"
+                disabled={deletingBusy}
                 onClick={() => setDeletingTenant(null)}
                 className="rounded-md p-1 text-[#3F3F46] hover:bg-[#FAFAFA]"
               >
@@ -1191,6 +1576,7 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
+                  disabled={deletingBusy}
                   onClick={() => setDeletingTenant(null)}
                   className="btn-white h-9 px-4 text-xs"
                 >
@@ -1220,15 +1606,19 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
         confirmLabel={confirmState?.confirmLabel}
         destructive={confirmState?.destructive}
         loading={confirmBusy}
-        onCancel={() => setConfirmState(null)}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
         onConfirm={async () => {
           if (!confirmState) return;
           setConfirmBusy(true);
           try {
             await confirmState.onConfirm();
           } finally {
-            setConfirmBusy(false);
-            setConfirmState(null);
+            if (mountedRef.current) {
+              setConfirmBusy(false);
+              setConfirmState(null);
+            }
           }
         }}
       />

@@ -10,6 +10,7 @@ interface PasswordInputProps {
   placeholder?: string;
   required?: boolean;
   minLength?: number;
+  maxLength?: number;
   autoComplete?: string;
   className?: string;
   leftIcon?: React.ReactNode;
@@ -22,6 +23,7 @@ export function PasswordInput({
   placeholder = "••••••••",
   required,
   minLength,
+  maxLength = 72,
   autoComplete,
   className = "bw-input h-10 w-full pr-10 text-xs",
   leftIcon,
@@ -40,6 +42,7 @@ export function PasswordInput({
         type={visible ? "text" : "password"}
         required={required}
         minLength={minLength}
+        maxLength={maxLength}
         autoComplete={autoComplete}
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -50,6 +53,7 @@ export function PasswordInput({
         type="button"
         onClick={() => setVisible((v) => !v)}
         aria-label={visible ? "Hide password" : "Show password"}
+        aria-pressed={visible}
         className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#3F3F46] transition-colors hover:text-[#09090B]"
       >
         {visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

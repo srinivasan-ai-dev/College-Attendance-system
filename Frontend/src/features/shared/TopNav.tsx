@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { LogOut, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import type { UserRole } from "@backend/shared/authMiddleware";
+import { purgeClientAuthCaches } from "@/lib/apiClient";
 
 interface TopNavProps {
   username: string;
@@ -27,17 +28,18 @@ export function TopNav({
   collegeName = "GatePass AU",
 }: TopNavProps) {
   const pathname = usePathname();
-  const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
 
   const handleLogout = async () => {
     setLoggingOut(true);
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
-      router.push("/login");
-      router.refresh();
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      }).catch(() => {});
     } finally {
-      setLoggingOut(false);
+      await purgeClientAuthCaches({ keepOfflineQueue: true });
+      window.location.replace("/login");
     }
   };
 

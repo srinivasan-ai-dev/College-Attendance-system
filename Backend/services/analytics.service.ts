@@ -1,16 +1,19 @@
 import { getTenantDb } from "../../Database/client";
-import { getISTParts } from "../shared/auParser";
+import { getISTParts, sanitizeCsvUnsafeText } from "../shared/auParser";
 import type { AuthUser } from "../shared/authMiddleware";
 import { ServiceError } from "../shared/httpServer";
+import { mapPrismaError } from "../shared/prismaErrors";
 
 export interface ReportFilters {
-  range: string;
-  year: string;
+  range?: string;
+  year?: string;
   department?: string;
-  search: string;
-  sort: string;
+  search?: string;
+  sort?: string;
   unregisteredOnly?: boolean;
 }
+
+const MAX_REPORT_ROWS = 2500;
 
 function getStartDateKey(range: string): string {
   const now = new Date();
@@ -35,16 +38,23 @@ export const analyticsService = {
     const tenantId = requireTenantId(user);
     const db = getTenantDb(tenantId);
 
-    const startDateKey = getStartDateKey(filters.range);
+    const range = filters.range || "today";
+    const yearFilter = filters.year || "all";
+    const startDateKey = getStartDateKey(range);
     const todayDateKey = getISTParts().dateKey;
 
+    const dateFilter =
+      range === "today" || user.role === "SECURITY"
+        ? todayDateKey
+        : { gte: startDateKey, lte: todayDateKey };
+
     const where: {
-      dateKey: { gte: string } | string;
+      dateKey: { gte: string; lte: string } | string;
       department?: string;
       yearOfStudy?: number;
       studentName?: string;
     } = {
-      dateKey: filters.range === "today" ? todayDateKey : { gte: startDateKey },
+      dateKey: dateFilter,
     };
 
     if (user.role === "STAFF") {
@@ -56,13 +66,11 @@ export const analyticsService = {
       if (filters.department && filters.department !== "all") {
         where.department = filters.department;
       }
-    } else if (user.role === "SECURITY") {
-      where.dateKey = todayDateKey;
     }
 
-    if (filters.year !== "all") {
-      const parsedYear = parseInt(filters.year, 10);
-      if (!Number.isNaN(parsedYear)) {
+    if (yearFilter !== "all") {
+      const parsedYear = parseInt(yearFilter, 10);
+      if (!Number.isNaN(parsedYear) && parsedYear >= 1 && parsedYear <= 5) {
         where.yearOfStudy = parsedYear;
       }
     }
@@ -71,31 +79,43 @@ export const analyticsService = {
       where.studentName = "UNREGISTERED";
     }
 
-    const [rawEntries, allDeptEntries] = await Promise.all([
+    const deptGroupWhere = {
+      dateKey: dateFilter,
+      ...(where.yearOfStudy ? { yearOfStudy: where.yearOfStudy } : {}),
+      ...(filters.unregisteredOnly ? { studentName: "UNREGISTERED" } : {}),
+    };
+
+    const [rawEntries, deptGrouped, regNoGrouped] = await Promise.all([
       db.lateEntry.findMany({
         where,
         orderBy: { timestamp: "desc" },
+        take: MAX_REPORT_ROWS + 1,
       }),
       user.role === "DEAN" || user.role === "SUPER_ADMIN"
-        ? db.lateEntry.findMany({
-            where: {
-              dateKey:
-                filters.range === "today"
-                  ? todayDateKey
-                  : { gte: startDateKey },
-              ...(where.yearOfStudy ? { yearOfStudy: where.yearOfStudy } : {}),
-            },
-            select: { department: true },
+        ? db.lateEntry.groupBy({
+            by: ["department"],
+            where: deptGroupWhere,
+            _count: { id: true },
           })
         : Promise.resolve([]),
+      db.lateEntry.groupBy({
+        by: ["regNo"],
+        where,
+        _count: { id: true },
+      }),
     ]);
 
     const repeatCounts = new Map<string, number>();
-    for (const entry of rawEntries) {
-      repeatCounts.set(entry.regNo, (repeatCounts.get(entry.regNo) || 0) + 1);
+    for (const g of regNoGrouped) {
+      repeatCounts.set(g.regNo, g._count.id);
     }
 
-    let enriched = rawEntries.map((e) => ({
+    const truncated = rawEntries.length > MAX_REPORT_ROWS;
+    const boundedEntries = truncated
+      ? rawEntries.slice(0, MAX_REPORT_ROWS)
+      : rawEntries;
+
+    let enriched = boundedEntries.map((e) => ({
       id: e.id,
       regNo: e.regNo,
       studentName: e.studentName,
@@ -109,7 +129,7 @@ export const analyticsService = {
       repeatCount: repeatCounts.get(e.regNo) || 1,
     }));
 
-    const search = filters.search.trim().toLowerCase();
+    const search = (filters.search || "").trim().toLowerCase();
     if (search) {
       enriched = enriched.filter(
         (e) =>
@@ -138,8 +158,8 @@ export const analyticsService = {
         : 0;
 
     const deptCounts: Record<string, number> = {};
-    for (const item of allDeptEntries) {
-      deptCounts[item.department] = (deptCounts[item.department] || 0) + 1;
+    for (const item of deptGrouped) {
+      deptCounts[item.department] = item._count.id;
     }
 
     return {
@@ -150,6 +170,7 @@ export const analyticsService = {
         avgMinutesLate,
       },
       deptCounts,
+      truncated,
     };
   },
 
@@ -167,9 +188,6 @@ export const analyticsService = {
     const db = getTenantDb(tenantId);
     if (!input.id) throw new ServiceError("Entry id is required", 400);
 
-    const existing = await db.lateEntry.findFirst({ where: { id: input.id } });
-    if (!existing) throw new ServiceError("Late entry not found", 404);
-
     const data: {
       studentName?: string;
       department?: string;
@@ -177,58 +195,89 @@ export const analyticsService = {
       minutesLate?: number;
     } = {};
 
-    if (typeof input.studentName === "string" && input.studentName.trim()) {
-      data.studentName = input.studentName.trim().toUpperCase();
+    if (typeof input.studentName === "string") {
+      const cleaned = sanitizeCsvUnsafeText(input.studentName).toUpperCase();
+      if (!cleaned) {
+        throw new ServiceError("Student name cannot be empty", 400);
+      }
+      data.studentName = cleaned;
     }
-    if (typeof input.department === "string" && input.department.trim()) {
-      data.department = input.department.trim().toUpperCase();
+    if (typeof input.department === "string") {
+      const cleaned = sanitizeCsvUnsafeText(input.department).toUpperCase();
+      if (!cleaned) {
+        throw new ServiceError("Department cannot be empty", 400);
+      }
+      data.department = cleaned;
     }
-    if (
-      typeof input.yearOfStudy === "number" &&
-      input.yearOfStudy >= 1 &&
-      input.yearOfStudy <= 4
-    ) {
+    if (input.yearOfStudy !== undefined) {
+      if (
+        !Number.isInteger(input.yearOfStudy) ||
+        input.yearOfStudy < 1 ||
+        input.yearOfStudy > 5
+      ) {
+        throw new ServiceError("Year of study must be between 1 and 5", 400);
+      }
       data.yearOfStudy = input.yearOfStudy;
     }
-    if (typeof input.minutesLate === "number" && input.minutesLate >= 0) {
+    if (input.minutesLate !== undefined) {
+      if (
+        !Number.isFinite(input.minutesLate) ||
+        input.minutesLate < 0 ||
+        input.minutesLate > 1440
+      ) {
+        throw new ServiceError("Minutes late must be between 0 and 1440", 400);
+      }
       data.minutesLate = Math.round(input.minutesLate);
     }
 
-    const updated = await db.lateEntry.update({
-      where: { id: input.id },
-      data,
-    });
+    if (Object.keys(data).length === 0) {
+      throw new ServiceError("At least one valid field is required", 400);
+    }
 
-    await db.auditLog
-      .create({
-        data: {
-          tenantId,
-          actorUsername: actor.username,
-          action: "EDIT_LATE_ENTRY",
-          targetType: "LateEntry",
-          targetId: updated.id,
-          details: JSON.parse(
-            JSON.stringify({
-              summary: `Edited late entry for ${updated.regNo} (${updated.studentName}) on ${updated.dateKey}`,
-              ...data,
-            })
-          ),
-        },
-      })
-      .catch(() => {});
+    try {
+      const updated = await db.$transaction(async (tx) => {
+        const existing = await tx.lateEntry.findFirst({
+          where: { id: input.id },
+        });
+        if (!existing) throw new ServiceError("Late entry not found", 404);
 
-    return {
-      id: updated.id,
-      regNo: updated.regNo,
-      studentName: updated.studentName,
-      department: updated.department,
-      yearOfStudy: updated.yearOfStudy,
-      timestamp: updated.timestamp.toISOString(),
-      dateKey: updated.dateKey,
-      minutesLate: updated.minutesLate,
-      entryReason: updated.entryReason,
-      recordedBy: updated.recordedBy,
-    };
+        const row = await tx.lateEntry.update({
+          where: { id: input.id },
+          data,
+        });
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUsername: actor.username,
+            action: "EDIT_LATE_ENTRY",
+            targetType: "LateEntry",
+            targetId: row.id,
+            details: JSON.parse(
+              JSON.stringify({
+                summary: `Edited late entry for ${row.regNo} (${row.studentName}) on ${row.dateKey}`,
+                ...data,
+              })
+            ),
+          },
+        });
+        return row;
+      });
+
+      return {
+        id: updated.id,
+        regNo: updated.regNo,
+        studentName: updated.studentName,
+        department: updated.department,
+        yearOfStudy: updated.yearOfStudy,
+        timestamp: updated.timestamp.toISOString(),
+        dateKey: updated.dateKey,
+        minutesLate: updated.minutesLate,
+        entryReason: updated.entryReason,
+        recordedBy: updated.recordedBy,
+      };
+    } catch (err) {
+      mapPrismaError(err, { notFound: "Late entry not found" });
+    }
   },
 
   async deleteEntry(actor: AuthUser, id: string) {
@@ -236,29 +285,32 @@ export const analyticsService = {
     const db = getTenantDb(tenantId);
     if (!id) throw new ServiceError("Entry id is required", 400);
 
-    const existing = await db.lateEntry.findFirst({ where: { id } });
-    if (!existing) throw new ServiceError("Late entry not found", 404);
+    try {
+      await db.$transaction(async (tx) => {
+        const existing = await tx.lateEntry.findFirst({ where: { id } });
+        if (!existing) throw new ServiceError("Late entry not found", 404);
 
-    const deleted = await db.lateEntry.delete({ where: { id } });
-
-    await db.auditLog
-      .create({
-        data: {
-          tenantId,
-          actorUsername: actor.username,
-          action: "DELETE_LATE_ENTRY",
-          targetType: "LateEntry",
-          targetId: id,
-          details: {
-            summary: `Deleted late entry for ${deleted.regNo} (${deleted.studentName}) on ${deleted.dateKey}`,
-            regNo: deleted.regNo,
-            studentName: deleted.studentName,
-            dateKey: deleted.dateKey,
+        const deleted = await tx.lateEntry.delete({ where: { id } });
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUsername: actor.username,
+            action: "DELETE_LATE_ENTRY",
+            targetType: "LateEntry",
+            targetId: id,
+            details: {
+              summary: `Deleted late entry for ${deleted.regNo} (${deleted.studentName}) on ${deleted.dateKey}`,
+              regNo: deleted.regNo,
+              studentName: deleted.studentName,
+              dateKey: deleted.dateKey,
+            },
           },
-        },
-      })
-      .catch(() => {});
+        });
+      });
 
-    return { ok: true };
+      return { ok: true };
+    } catch (err) {
+      mapPrismaError(err, { notFound: "Late entry not found" });
+    }
   },
 };

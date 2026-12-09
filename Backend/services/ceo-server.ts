@@ -1,4 +1,5 @@
 import { createMicroservice } from "../shared/httpServer";
+import { authService } from "./auth.service";
 import { ceoService } from "./ceo.service";
 
 const PORT = Number(process.env.CEO_SERVICE_PORT || 4005);
@@ -7,6 +8,18 @@ const app = createMicroservice("ceo-service", PORT);
 app.route("GET", "/overview", ["CEO"], async () => ({
   status: 200,
   data: await ceoService.getPlatformOverview(),
+}));
+
+app.route("GET", "/sessions", ["CEO"], async ({ user }) => ({
+  status: 200,
+  data: {
+    sessions: await authService.listOwnSessions(user!.userId, user!.sessionId),
+  },
+}));
+
+app.route("DELETE", "/sessions", ["CEO"], async ({ query, user }) => ({
+  status: 200,
+  data: await authService.revokeOwnSession(user!.userId, query.get("id") || ""),
 }));
 
 app.route("POST", "/tenants", ["CEO"], async ({ body, user }) => ({

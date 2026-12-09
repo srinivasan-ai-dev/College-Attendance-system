@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Search, Users, AlertCircle, Clock, X, RefreshCw } from "lucide-react";
 import {
   formatEntryReason,
@@ -8,6 +8,7 @@ import {
   formatYearLabel,
   getISTParts,
 } from "@backend/shared/auParser";
+import { ApiFetchError, apiFetch } from "@/lib/apiClient";
 import { downloadCsv, excelText } from "@/lib/csvExport";
 
 export interface ReportEntry {
@@ -30,7 +31,7 @@ interface StaffDashboardViewProps {
 }
 
 type DateRange = "today" | "7d" | "30d";
-type YearFilter = "all" | "1" | "2" | "3" | "4";
+type YearFilter = "all" | "1" | "2" | "3" | "4" | "5";
 
 export function StaffDashboardView({
   initialDepartment,
@@ -47,10 +48,27 @@ export function StaffDashboardView({
     repeatOffenders: 0,
     avgMinutesLate: 0,
   });
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const mountedRef = useRef(true);
+  const reportAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reportAbortRef.current?.abort();
+    };
+  }, []);
 
   const fetchReport = useCallback(
     async (silent = false) => {
+      reportAbortRef.current?.abort();
+      const controller = new AbortController();
+      reportAbortRef.current = controller;
+
       if (!silent) setLoading(true);
       try {
         const params = new URLSearchParams({
@@ -59,53 +77,75 @@ export function StaffDashboardView({
           search: search.trim(),
           ...(canSwitchDepartment ? { department: selectedDept } : {}),
         });
-        const res = await fetch(`/api/attendance?${params.toString()}`, {
-          cache: "no-store",
+        const data = await apiFetch<{
+          entries?: ReportEntry[];
+          kpis?: {
+            totalEntries: number;
+            repeatOffenders: number;
+            avgMinutesLate: number;
+          };
+          truncated?: boolean;
+        }>(`/api/attendance?${params.toString()}`, {
+          signal: controller.signal,
+          timeoutMs: 12000,
         });
-        if (res.ok) {
-          const data = await res.json();
-          setEntries(data.entries || []);
-          setKpis(
-            data.kpis || {
-              totalEntries: 0,
-              repeatOffenders: 0,
-              avgMinutesLate: 0,
-            }
+
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setEntries(data.entries || []);
+        setKpis(
+          data.kpis || {
+            totalEntries: 0,
+            repeatOffenders: 0,
+            avgMinutesLate: 0,
+          }
+        );
+        setTruncated(Boolean(data.truncated));
+        setErrorMsg(null);
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        if (err instanceof ApiFetchError && err.redirected) return;
+        if (mountedRef.current && !silent) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : "Failed to load department late attendance."
           );
         }
       } finally {
-        if (!silent) setLoading(false);
+        if (mountedRef.current && !silent) {
+          setLoading(false);
+        }
       }
     },
     [range, year, search, canSwitchDepartment, selectedDept]
   );
 
   useEffect(() => {
-    const timer = setTimeout(() => fetchReport(false), 150);
-    return () => clearTimeout(timer);
+    const timer = window.setTimeout(() => void fetchReport(false), 150);
+    return () => window.clearTimeout(timer);
   }, [fetchReport]);
 
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState === "visible") {
-        fetchReport(true);
+        void fetchReport(true);
       }
     };
-    const interval = setInterval(refresh, 10000);
+    const interval = window.setInterval(refresh, 10000);
     document.addEventListener("visibilitychange", refresh);
 
     let bc: BroadcastChannel | null = null;
     try {
       if (typeof BroadcastChannel !== "undefined") {
         bc = new BroadcastChannel("gatepass_attendance_sync");
-        bc.onmessage = () => fetchReport(true);
+        bc.onmessage = () => void fetchReport(true);
       }
     } catch {
       // Ignore
     }
 
     return () => {
-      clearInterval(interval);
+      window.clearInterval(interval);
       document.removeEventListener("visibilitychange", refresh);
       bc?.close();
     };
@@ -151,11 +191,11 @@ export function StaffDashboardView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => fetchReport(false)}
+            onClick={() => void fetchReport(false)}
             className="btn-white inline-flex h-10 items-center gap-1.5 px-3 text-xs"
             title="Refresh now"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span className="hidden sm:inline">Refresh</span>
           </button>
           {canSwitchDepartment && (
@@ -185,7 +225,12 @@ export function StaffDashboardView({
         </div>
       </div>
 
-      {/* KPI Cards */}
+      {errorMsg && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+          {errorMsg}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="bw-card p-4 flex items-center justify-between">
           <div>
@@ -230,7 +275,6 @@ export function StaffDashboardView({
         </div>
       </div>
 
-      {/* Standard Filter Toolbar */}
       <div className="bw-card flex flex-col gap-3 p-3.5 md:flex-row md:items-center md:justify-between">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="inline-flex rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-1">
@@ -267,6 +311,7 @@ export function StaffDashboardView({
             <option value="2">2nd Year</option>
             <option value="3">3rd Year</option>
             <option value="4">4th Year</option>
+            <option value="5">5th Year</option>
           </select>
         </div>
 
@@ -292,7 +337,12 @@ export function StaffDashboardView({
         </div>
       </div>
 
-      {/* Data Table */}
+      {truncated && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
+          Showing the latest 2,500 records. Narrow the date range or search filter to see older entries.
+        </div>
+      )}
+
       <div className="bw-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-[13px]">

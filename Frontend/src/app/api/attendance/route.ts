@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { analyticsService } from "@backend/services/analytics.service";
 import { scannerService } from "@backend/services/scanner.service";
-import { callService, requireApiAuth } from "@/lib/gateway";
+import { callService, parseJsonObject, requireApiAuth } from "@/lib/gateway";
 
 export async function GET(request: NextRequest) {
   const auth = await requireApiAuth(request, [
@@ -41,7 +41,10 @@ export async function POST(request: NextRequest) {
   const auth = await requireApiAuth(request, ["SECURITY", "SUPER_ADMIN"]);
   if ("error" in auth) return auth.error;
 
-  const body = await request.json();
+  const parsed = await parseJsonObject(request, 16 * 1024);
+  if ("error" in parsed) return parsed.error;
+  const body = parsed.body;
+
   return callService(
     {
       service: "scanner",
@@ -70,7 +73,10 @@ export async function PATCH(request: NextRequest) {
   const auth = await requireApiAuth(request, ["SUPER_ADMIN"]);
   if ("error" in auth) return auth.error;
 
-  const body = await request.json();
+  const parsed = await parseJsonObject(request, 16 * 1024);
+  if ("error" in parsed) return parsed.error;
+  const body = parsed.body;
+
   return callService(
     {
       service: "analytics",

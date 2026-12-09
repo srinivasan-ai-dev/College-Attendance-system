@@ -15,10 +15,14 @@ export async function POST(request: NextRequest) {
   }
 
   const isHttps =
+    process.env.NODE_ENV === "production" ||
     request.nextUrl.protocol === "https:" ||
     request.headers.get("x-forwarded-proto") === "https";
 
-  const response = NextResponse.json({ ok: true });
+  const response = NextResponse.json(
+    { ok: true },
+    { headers: { "Cache-Control": "no-store" } }
+  );
   response.cookies.set(AUTH_COOKIE_NAME, "", {
     httpOnly: true,
     secure: isHttps,

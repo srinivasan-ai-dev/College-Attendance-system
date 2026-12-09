@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { adminService, DbTableName } from "@backend/services/admin.service";
-import { callService, requireApiAuth } from "@/lib/gateway";
+import { callService, parseJsonObject, requireApiAuth } from "@/lib/gateway";
 
 export async function GET(request: NextRequest) {
   const auth = await requireApiAuth(request, ["SUPER_ADMIN"]);
@@ -33,7 +33,13 @@ export async function PATCH(request: NextRequest) {
   const auth = await requireApiAuth(request, ["SUPER_ADMIN"]);
   if ("error" in auth) return auth.error;
 
-  const body = await request.json();
+  const parsed = await parseJsonObject(request);
+  if ("error" in parsed) return parsed.error;
+  const body = parsed.body;
+  const payload =
+    body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+      ? (body.payload as Record<string, unknown>)
+      : {};
   return callService(
     {
       service: "admin",
@@ -49,8 +55,8 @@ export async function PATCH(request: NextRequest) {
         row: await adminService.updateDbRecord(
           auth.user.tenantId!,
           auth.user.username,
-          body.table as DbTableName,
-          (body.payload || {}) as Record<string, unknown>
+          (typeof body.table === "string" ? body.table : "") as DbTableName,
+          payload
         ),
       },
     })
@@ -61,7 +67,13 @@ export async function DELETE(request: NextRequest) {
   const auth = await requireApiAuth(request, ["SUPER_ADMIN"]);
   if ("error" in auth) return auth.error;
 
-  const body = await request.json();
+  const parsed = await parseJsonObject(request);
+  if ("error" in parsed) return parsed.error;
+  const body = parsed.body;
+  const key =
+    body.key && typeof body.key === "object" && !Array.isArray(body.key)
+      ? (body.key as Record<string, string>)
+      : {};
   return callService(
     {
       service: "admin",
@@ -77,8 +89,8 @@ export async function DELETE(request: NextRequest) {
         auth.user.tenantId!,
         auth.user.username,
         auth.user.userId,
-        body.table as DbTableName,
-        (body.key || {}) as Record<string, string>
+        (typeof body.table === "string" ? body.table : "") as DbTableName,
+        key
       ),
     })
   );

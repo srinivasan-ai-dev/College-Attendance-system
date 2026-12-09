@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { Role } from "@prisma/client";
 import { adminService } from "@backend/services/admin.service";
-import { callService, requireApiAuth } from "@/lib/gateway";
+import { callService, parseJsonObject, requireApiAuth } from "@/lib/gateway";
 
 export async function GET(request: NextRequest) {
   const auth = await requireApiAuth(request, ["SUPER_ADMIN"]);
@@ -26,7 +26,9 @@ export async function POST(request: NextRequest) {
   const auth = await requireApiAuth(request, ["SUPER_ADMIN"]);
   if ("error" in auth) return auth.error;
 
-  const body = await request.json();
+  const parsed = await parseJsonObject(request);
+  if ("error" in parsed) return parsed.error;
+  const body = parsed.body;
   return callService(
     {
       service: "admin",
@@ -45,7 +47,7 @@ export async function POST(request: NextRequest) {
           {
             username: typeof body.username === "string" ? body.username : "",
             password: typeof body.password === "string" ? body.password : "",
-            role: body.role as Role,
+            role: typeof body.role === "string" ? (body.role as Role) : ("" as Role),
             department:
               typeof body.department === "string" ? body.department : null,
           }
@@ -59,7 +61,9 @@ export async function PATCH(request: NextRequest) {
   const auth = await requireApiAuth(request, ["SUPER_ADMIN"]);
   if ("error" in auth) return auth.error;
 
-  const body = await request.json();
+  const parsed = await parseJsonObject(request);
+  if ("error" in parsed) return parsed.error;
+  const body = parsed.body;
   return callService(
     {
       service: "admin",

@@ -17,14 +17,86 @@ import {
 } from "@db/client";
 
 export const SERVICE_URLS = {
-  auth: process.env.AUTH_SERVICE_URL || "http://localhost:4001",
-  scanner: process.env.SCANNER_SERVICE_URL || "http://localhost:4002",
-  analytics: process.env.ANALYTICS_SERVICE_URL || "http://localhost:4003",
-  admin: process.env.ADMIN_SERVICE_URL || "http://localhost:4004",
-  ceo: process.env.CEO_SERVICE_URL || "http://localhost:4005",
+  auth: process.env.AUTH_SERVICE_URL || "",
+  scanner: process.env.SCANNER_SERVICE_URL || "",
+  analytics: process.env.ANALYTICS_SERVICE_URL || "",
+  admin: process.env.ADMIN_SERVICE_URL || "",
+  ceo: process.env.CEO_SERVICE_URL || "",
 };
 
+const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 const circuitDownUntil = new Map<string, number>();
+
+export function extractClientIp(request: NextRequest): string {
+  const vercelIp = request.headers.get("x-vercel-forwarded-for");
+  if (vercelIp) {
+    const first = vercelIp.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+
+  const xff = request.headers.get("x-forwarded-for");
+  if (xff) {
+    const parts = xff
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  return "unknown";
+}
+
+export async function parseJsonObject(
+  request: NextRequest,
+  maxBytes = MAX_JSON_BODY_BYTES
+): Promise<
+  | { body: Record<string, unknown> }
+  | { error: NextResponse }
+> {
+  const contentLength = Number(request.headers.get("content-length") || "0");
+  if (contentLength > maxBytes) {
+    return {
+      error: NextResponse.json(
+        { error: "Payload too large" },
+        { status: 413 }
+      ),
+    };
+  }
+
+  try {
+    const raw = await request.text();
+    if (Buffer.byteLength(raw, "utf8") > maxBytes) {
+      return {
+        error: NextResponse.json(
+          { error: "Payload too large" },
+          { status: 413 }
+        ),
+      };
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { body: {} };
+    }
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        error: NextResponse.json(
+          { error: "Request body must be a JSON object" },
+          { status: 400 }
+        ),
+      };
+    }
+    return { body: parsed as Record<string, unknown> };
+  } catch {
+    return {
+      error: NextResponse.json(
+        { error: "Invalid JSON body" },
+        { status: 400 }
+      ),
+    };
+  }
+}
 
 export async function requireApiAuth(
   request: NextRequest,
@@ -144,30 +216,31 @@ export async function callService<T>(
   },
   fallback: () => Promise<{ status?: number; data: T }>
 ): Promise<NextResponse> {
-  const baseUrl = SERVICE_URLS[options.service];
+  const configuredUrl = SERVICE_URLS[options.service];
+  const useExternalHttp =
+    Boolean(configuredUrl) || process.env.USE_MICROSERVICES === "true";
+
   const downUntil = circuitDownUntil.get(options.service) || 0;
 
-  if (Date.now() > downUntil) {
+  if (useExternalHttp && Date.now() > downUntil) {
+    const defaultPortMap: Record<keyof typeof SERVICE_URLS, number> = {
+      auth: 4001,
+      scanner: 4002,
+      analytics: 4003,
+      admin: 4004,
+      ceo: 4005,
+    };
+    const baseUrl =
+      configuredUrl || `http://127.0.0.1:${defaultPortMap[options.service]}`;
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
+    if (process.env.INTERNAL_SERVICE_SECRET) {
+      headers["x-internal-gateway-secret"] =
+        process.env.INTERNAL_SERVICE_SECRET;
+    }
     if (options.token) {
       headers["Authorization"] = `Bearer ${options.token}`;
-    }
-    if (options.user) {
-      headers["x-user-id"] = options.user.userId;
-      headers["x-user-name"] = options.user.username;
-      headers["x-user-role"] = options.user.role;
-      headers["x-session-id"] = options.user.sessionId;
-      if (options.user.department) {
-        headers["x-user-dept"] = options.user.department;
-      }
-      if (options.user.tenantId) {
-        headers["x-tenant-id"] = options.user.tenantId;
-      }
-      if (options.user.tenantSlug) {
-        headers["x-tenant-slug"] = options.user.tenantSlug;
-      }
     }
 
     try {
@@ -184,26 +257,45 @@ export async function callService<T>(
 
       const text = await res.text();
       const data = text ? JSON.parse(text) : {};
-      return NextResponse.json(data, { status: res.status });
-    } catch {
+      return NextResponse.json(data, {
+        status: res.status,
+        headers: { "Cache-Control": "no-store, private" },
+      });
+    } catch (err) {
+      // Never double-execute non-GET mutations on timeout after HTTP dispatch
+      const isTimeout =
+        err instanceof Error &&
+        (err.name === "TimeoutError" || err.name === "AbortError");
+      if (isTimeout && options.method !== "GET") {
+        return NextResponse.json(
+          { error: "Upstream service timed out" },
+          { status: 504, headers: { "Cache-Control": "no-store, private" } }
+        );
+      }
       circuitDownUntil.set(options.service, Date.now() + 5000);
     }
   }
 
   try {
     const result = await fallback();
-    return NextResponse.json(result.data, { status: result.status ?? 200 });
+    return NextResponse.json(result.data, {
+      status: result.status ?? 200,
+      headers: { "Cache-Control": "no-store, private" },
+    });
   } catch (err) {
     if (err instanceof ServiceError) {
       return NextResponse.json(
         { error: err.message, ...(err.extra || {}) },
-        { status: err.statusCode }
+        {
+          status: err.statusCode,
+          headers: { "Cache-Control": "no-store, private" },
+        }
       );
     }
     console.error(`[gateway:${options.service}]`, err);
     return NextResponse.json(
       { error: "Service request failed" },
-      { status: 500 }
+      { status: 500, headers: { "Cache-Control": "no-store, private" } }
     );
   }
 }

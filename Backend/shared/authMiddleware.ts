@@ -22,10 +22,38 @@ const VALID_ROLES = new Set<UserRole>([
 ]);
 
 function getJwtSecret(): Uint8Array {
+  const envSecret = process.env.JWT_SECRET?.trim();
+  if (process.env.NODE_ENV === "production") {
+    if (!envSecret || envSecret.length < 32) {
+      throw new Error(
+        "CRITICAL SECURITY ERROR: JWT_SECRET must be set to at least 32 characters in production."
+      );
+    }
+    return new TextEncoder().encode(envSecret);
+  }
   return new TextEncoder().encode(
-    process.env.JWT_SECRET ||
-      "gatepass-au-fallback-dev-secret-change-in-production"
+    envSecret || "gatepass-au-fallback-dev-secret-change-in-production"
   );
+}
+
+export function safeCompareSecret(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false;
+  const enc = new TextEncoder();
+  const bufA = enc.encode(a);
+  const bufB = enc.encode(b);
+  const maxLen = Math.max(bufA.length, bufB.length);
+  let diff = bufA.length ^ bufB.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (bufA[i] ?? 0) ^ (bufB[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+export function getSessionTtlSeconds(role: UserRole): number {
+  // 7 days (168h) for high-privilege roles, 30 days (720h) for operational staff/guards
+  return role === "CEO" || role === "SUPER_ADMIN"
+    ? 60 * 60 * 24 * 7
+    : 60 * 60 * 24 * 30;
 }
 
 export function parseDeviceName(uaRaw?: string | null): string {
@@ -62,16 +90,21 @@ export async function signAuthToken(payload: AuthUser): Promise<string> {
     throw new Error("Auth token must carry a revocable sessionId");
   }
 
+  const expiry =
+    payload.role === "CEO" || payload.role === "SUPER_ADMIN" ? "7d" : "30d";
+
   return new SignJWT({ ...payload })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
-    .setExpirationTime("30d")
+    .setExpirationTime(expiry)
     .sign(getJwtSecret());
 }
 
 export async function verifyAuthToken(token: string): Promise<AuthUser | null> {
   try {
-    const { payload } = await jwtVerify(token, getJwtSecret());
+    const { payload } = await jwtVerify(token, getJwtSecret(), {
+      algorithms: ["HS256"],
+    });
     if (
       typeof payload.userId !== "string" ||
       typeof payload.username !== "string" ||
@@ -93,7 +126,6 @@ export async function verifyAuthToken(token: string): Promise<AuthUser | null> {
         ? payload.tenantSlug.trim()
         : null;
 
-    // Enforce strict tenant isolation invariants
     if (role === "CEO" && tenantId !== null) return null;
     if (role !== "CEO" && !tenantId) return null;
 
@@ -148,7 +180,9 @@ export function isRoleAllowedOnPage(role: UserRole, pathname: string): boolean {
 }
 
 export function isRoleAllowedOnApi(role: UserRole, pathname: string): boolean {
-  if (pathname === "/api/auth/logout") return true;
+  if (pathname === "/api/auth/logout" || pathname === "/api/auth/password") {
+    return true;
+  }
   if (pathname === "/api/ceo" || pathname.startsWith("/api/ceo/")) {
     return role === "CEO";
   }

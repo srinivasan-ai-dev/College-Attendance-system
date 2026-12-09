@@ -74,7 +74,8 @@ model Session {
   user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, createdAt])
-  @@index([userId])
+  @@index([tenantId, revokedAt, expiresAt])
+  @@index([userId, revokedAt])
   @@index([expiresAt])
 }
 
@@ -103,6 +104,7 @@ model Student {
 
   @@id([tenantId, regNo, department])
   @@index([tenantId, regNo])
+  @@index([tenantId, department, regNo])
   @@index([tenantId, batchYear])
 }
 
@@ -116,7 +118,7 @@ model GraduatedStudent {
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
-  @@id([tenantId, regNo])
+  @@id([tenantId, regNo, department])
   @@index([tenantId, department])
   @@index([tenantId, batchYear])
 }
@@ -138,7 +140,9 @@ model LateEntry {
 
   @@unique([tenantId, regNo, dateKey])
   @@index([tenantId, dateKey])
-  @@index([tenantId, department, dateKey])
+  @@index([tenantId, dateKey, timestamp])
+  @@index([dateKey, tenantId])
+  @@index([tenantId, department, dateKey, timestamp])
   @@index([tenantId, regNo])
   @@index([tenantId, timestamp])
 }

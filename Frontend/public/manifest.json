@@ -1,32 +1,25 @@
 {
-  "id": "/",
-  "name": "GatePass AU — Smart QR Late Attendance",
+  "name": "GatePass AU",
   "short_name": "GatePass AU",
-  "description": "Offline-first smart QR late attendance system for Anna University",
-  "start_url": "/scan",
+  "description": "Smart QR Late Attendance System",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#FAFAFA",
   "theme_color": "#09090B",
-  "orientation": "portrait-primary",
   "icons": [
     {
       "src": "/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any"
+      "purpose": "any maskable"
     },
     {
       "src": "/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
+      "purpose": "any maskable"
     }
   ]
 }

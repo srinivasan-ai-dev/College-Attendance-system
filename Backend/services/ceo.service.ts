@@ -6,8 +6,10 @@ import {
   invalidateTenantConfigCache,
   prisma,
 } from "../../Database/client";
-import { getISTParts } from "../shared/auParser";
+import { getISTParts, sanitizeCsvUnsafeText } from "../shared/auParser";
 import { ServiceError } from "../shared/httpServer";
+import { mapPrismaError } from "../shared/prismaErrors";
+import { assertValidPasswordInput } from "./auth.service";
 
 const RESERVED_SLUGS = new Set([
   "platform",
@@ -20,6 +22,25 @@ const RESERVED_SLUGS = new Set([
   "dean",
 ]);
 
+function parseExpiryDate(raw: unknown): Date | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw !== "string") {
+    throw new ServiceError("Invalid expiry date", 400);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Date-only input YYYY-MM-DD expires at end of day IST (23:59:59+05:30)
+  const dt = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? new Date(`${trimmed}T23:59:59+05:30`)
+    : new Date(trimmed);
+
+  if (Number.isNaN(dt.getTime())) {
+    throw new ServiceError("Invalid expiry date", 400);
+  }
+  return dt;
+}
+
 async function writePlatformAudit(
   actorUsername: string,
   action: string,
@@ -29,8 +50,8 @@ async function writePlatformAudit(
   extra?: Record<string, unknown>,
   tenantId: string | null = null
 ) {
-  await prisma.auditLog
-    .create({
+  try {
+    await prisma.auditLog.create({
       data: {
         tenantId,
         actorUsername,
@@ -39,8 +60,10 @@ async function writePlatformAudit(
         targetId: targetId ?? null,
         details: JSON.parse(JSON.stringify({ summary, ...(extra || {}) })),
       },
-    })
-    .catch(() => {});
+    });
+  } catch (err) {
+    console.error(`[ceo-audit] Failed to write ${action}:`, err);
+  }
 }
 
 export const ceoService = {
@@ -69,7 +92,7 @@ export const ceoService = {
       prisma.auditLog.findMany({
         where: { tenantId: null },
         orderBy: { createdAt: "desc" },
-        take: 40,
+        take: 100,
       }),
     ]);
 
@@ -147,10 +170,10 @@ export const ceoService = {
       adminPassword: string;
     }
   ) {
-    const slug = input.slug.trim().toLowerCase();
-    const name = input.name.trim();
-    const adminUsername = input.adminUsername.trim();
-    const adminPassword = input.adminPassword;
+    const slug = (input.slug || "").trim().toLowerCase();
+    const name = sanitizeCsvUnsafeText(input.name || "");
+    const adminUsername = sanitizeCsvUnsafeText(input.adminUsername || "");
+    assertValidPasswordInput(input.adminPassword, 6);
 
     if (!/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(slug)) {
       throw new ServiceError(
@@ -162,18 +185,10 @@ export const ceoService = {
       throw new ServiceError(`College Code '${slug}' is reserved`, 400);
     }
     if (!name || name.length < 3) {
-      throw new ServiceError("College Name is required", 400);
+      throw new ServiceError("College Name is required (min 3 characters)", 400);
     }
-    if (!adminUsername || adminPassword.length < 6) {
-      throw new ServiceError(
-        "Initial Super Admin username and password (min 6 chars) are required",
-        400
-      );
-    }
-
-    const existing = await prisma.tenant.findUnique({ where: { slug } });
-    if (existing) {
-      throw new ServiceError(`College Code '${slug}' already exists`, 409);
+    if (!adminUsername || adminUsername.length < 2) {
+      throw new ServiceError("Initial Super Admin username is required", 400);
     }
 
     const cutoffTime =
@@ -185,94 +200,110 @@ export const ceoService = {
     )
       ? String(input.plan).toUpperCase()
       : "STANDARD";
-    const maxStudents = Math.max(
-      1,
-      Math.min(500000, Math.round(Number(input.maxStudents) || 10000))
-    );
-    const maxUsers = Math.max(
-      1,
-      Math.min(5000, Math.round(Number(input.maxUsers) || 50))
-    );
-    const expiresAt =
-      input.expiresAt && input.expiresAt.trim()
-        ? new Date(input.expiresAt)
-        : null;
-    if (expiresAt && Number.isNaN(expiresAt.getTime())) {
-      throw new ServiceError("Invalid expiry date", 400);
+
+    const maxStudentsNum = Number(input.maxStudents ?? 10000);
+    const maxUsersNum = Number(input.maxUsers ?? 50);
+    if (!Number.isFinite(maxStudentsNum) || maxStudentsNum < 1) {
+      throw new ServiceError("Invalid maxStudents value", 400);
+    }
+    if (!Number.isFinite(maxUsersNum) || maxUsersNum < 1) {
+      throw new ServiceError("Invalid maxUsers value", 400);
+    }
+    const maxStudents = Math.min(500000, Math.round(maxStudentsNum));
+    const maxUsers = Math.min(5000, Math.round(maxUsersNum));
+    const expiresAt = parseExpiryDate(input.expiresAt);
+
+    let deptMap: Record<string, string> = DEFAULT_TENANT_DEPT_MAP;
+    if (
+      input.deptMapJson &&
+      typeof input.deptMapJson === "object" &&
+      !Array.isArray(input.deptMapJson) &&
+      Object.keys(input.deptMapJson).length > 0
+    ) {
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(input.deptMapJson)) {
+        if (typeof v === "string" && /^\d{3}$/.test(k.trim())) {
+          const cleanV = sanitizeCsvUnsafeText(v).toUpperCase();
+          if (cleanV) cleaned[k.trim()] = cleanV;
+        }
+      }
+      if (Object.keys(cleaned).length > 0) deptMap = cleaned;
     }
 
-    const deptMap =
-      input.deptMapJson && Object.keys(input.deptMapJson).length > 0
-        ? input.deptMapJson
-        : DEFAULT_TENANT_DEPT_MAP;
+    const existing = await prisma.tenant.findUnique({ where: { slug } });
+    if (existing) {
+      throw new ServiceError(`College Code '${slug}' already exists`, 409);
+    }
 
-    const passwordHash = await bcrypt.hash(adminPassword, 10);
+    const passwordHash = await bcrypt.hash(input.adminPassword, 10);
 
-    const created = await prisma.$transaction(async (tx) => {
-      const tenant = await tx.tenant.create({
-        data: {
-          slug,
-          name,
-          cutoffTime,
-          deptMapJson: deptMap,
-          plan,
-          maxStudents,
-          maxUsers,
-          isActive: true,
-          expiresAt,
-        },
-      });
+    try {
+      const created = await prisma.$transaction(async (tx) => {
+        const tenant = await tx.tenant.create({
+          data: {
+            slug,
+            name,
+            cutoffTime,
+            deptMapJson: deptMap,
+            plan,
+            maxStudents,
+            maxUsers,
+            isActive: true,
+            expiresAt,
+          },
+        });
 
-      const deptRows = Object.entries(deptMap)
-        .filter(([code, dName]) => code.trim() && dName.trim())
-        .map(([code, dName]) => ({
+        const deptRows = Object.entries(deptMap).map(([code, dName]) => ({
           tenantId: tenant.id,
-          code: code.trim(),
-          name: String(dName).trim().toUpperCase(),
+          code,
+          name: dName,
           isActive: true,
         }));
 
-      if (deptRows.length > 0) {
-        await tx.department.createMany({
-          data: deptRows,
-          skipDuplicates: true,
-        });
-      }
+        if (deptRows.length > 0) {
+          await tx.department.createMany({
+            data: deptRows,
+            skipDuplicates: true,
+          });
+        }
 
-      await tx.user.create({
-        data: {
-          tenantId: tenant.id,
-          username: adminUsername,
-          passwordHash,
-          role: Role.SUPER_ADMIN,
-          department: null,
-        },
+        await tx.user.create({
+          data: {
+            tenantId: tenant.id,
+            username: adminUsername,
+            passwordHash,
+            role: Role.SUPER_ADMIN,
+            department: null,
+          },
+        });
+
+        return tenant;
       });
 
-      return tenant;
-    });
+      await Promise.all([
+        writePlatformAudit(
+          actorUsername,
+          "CEO_CREATE_TENANT",
+          "Tenant",
+          created.slug,
+          `Onboarded college '${created.name}' (slug='${created.slug}', plan=${created.plan}, admin='${adminUsername}')`,
+          { tenantId: created.id, maxStudents, maxUsers }
+        ),
+        writePlatformAudit(
+          actorUsername,
+          "TENANT_PROVISIONED",
+          "Tenant",
+          created.slug,
+          `Workspace provisioned for '${created.name}'`,
+          undefined,
+          created.id
+        ),
+      ]);
 
-    await Promise.all([
-      writePlatformAudit(
-        actorUsername,
-        "CEO_CREATE_TENANT",
-        "Tenant",
-        created.slug,
-        `Onboarded college '${created.name}' (slug='${created.slug}', plan=${created.plan}, admin='${adminUsername}')`,
-        { tenantId: created.id, maxStudents, maxUsers }
-      ),
-      writePlatformAudit(
-        actorUsername,
-        "TENANT_PROVISIONED",
-        "Tenant",
-        created.slug,
-        `Platform CEO provisioned workspace for '${created.name}'`,
-        undefined,
-        created.id
-      ),
-    ]);
-
-    return created;
+      return created;
+    } catch (err) {
+      mapPrismaError(err, { conflict: `College Code '${slug}' already exists` });
+    }
   },
 
   async updateTenant(
@@ -304,7 +335,11 @@ export const ceoService = {
     } = {};
 
     if (typeof input.name === "string" && input.name.trim()) {
-      data.name = input.name.trim();
+      const cleanedName = sanitizeCsvUnsafeText(input.name);
+      if (!cleanedName || cleanedName.length < 3) {
+        throw new ServiceError("College Name must be at least 3 characters", 400);
+      }
+      data.name = cleanedName;
     }
     if (
       typeof input.plan === "string" &&
@@ -312,25 +347,34 @@ export const ceoService = {
     ) {
       data.plan = input.plan.toUpperCase();
     }
-    if (typeof input.maxStudents === "number" && input.maxStudents >= 1) {
+    if (input.maxStudents !== undefined) {
+      if (
+        !Number.isFinite(input.maxStudents) ||
+        input.maxStudents < 1 ||
+        input.maxStudents > 500000
+      ) {
+        throw new ServiceError(
+          "maxStudents must be between 1 and 500,000",
+          400
+        );
+      }
       data.maxStudents = Math.round(input.maxStudents);
     }
-    if (typeof input.maxUsers === "number" && input.maxUsers >= 1) {
+    if (input.maxUsers !== undefined) {
+      if (
+        !Number.isFinite(input.maxUsers) ||
+        input.maxUsers < 1 ||
+        input.maxUsers > 5000
+      ) {
+        throw new ServiceError("maxUsers must be between 1 and 5,000", 400);
+      }
       data.maxUsers = Math.round(input.maxUsers);
     }
     if (typeof input.isActive === "boolean") {
       data.isActive = input.isActive;
     }
     if (input.expiresAt !== undefined) {
-      if (input.expiresAt === null || input.expiresAt === "") {
-        data.expiresAt = null;
-      } else {
-        const dt = new Date(input.expiresAt);
-        if (Number.isNaN(dt.getTime())) {
-          throw new ServiceError("Invalid expiry date", 400);
-        }
-        data.expiresAt = dt;
-      }
+      data.expiresAt = parseExpiryDate(input.expiresAt);
     }
     if (
       typeof input.cutoffTime === "string" &&
@@ -339,29 +383,33 @@ export const ceoService = {
       data.cutoffTime = input.cutoffTime;
     }
 
-    const updated = await prisma.tenant.update({
-      where: { id: tenantId },
-      data,
-    });
-    invalidateTenantConfigCache(tenantId);
+    try {
+      const updated = await prisma.tenant.update({
+        where: { id: tenantId },
+        data,
+      });
+      invalidateTenantConfigCache(tenantId);
 
-    const action =
-      typeof input.isActive === "boolean" && input.isActive !== current.isActive
-        ? input.isActive
-          ? "CEO_ACTIVATE_TENANT"
-          : "CEO_SUSPEND_TENANT"
-        : "CEO_UPDATE_TENANT";
+      const action =
+        typeof input.isActive === "boolean" && input.isActive !== current.isActive
+          ? input.isActive
+            ? "CEO_ACTIVATE_TENANT"
+            : "CEO_SUSPEND_TENANT"
+          : "CEO_UPDATE_TENANT";
 
-    await writePlatformAudit(
-      actorUsername,
-      action,
-      "Tenant",
-      updated.slug,
-      `Updated '${updated.name}' (${updated.slug}): active=${updated.isActive}, plan=${updated.plan}, maxStudents=${updated.maxStudents}, maxUsers=${updated.maxUsers}`,
-      data
-    );
+      await writePlatformAudit(
+        actorUsername,
+        action,
+        "Tenant",
+        updated.slug,
+        `Updated '${updated.name}' (${updated.slug}): active=${updated.isActive}, plan=${updated.plan}, maxStudents=${updated.maxStudents}, maxUsers=${updated.maxUsers}`,
+        data
+      );
 
-    return updated;
+      return updated;
+    } catch (err) {
+      mapPrismaError(err, { notFound: "College not found" });
+    }
   },
 
   async deleteTenant(
@@ -381,18 +429,31 @@ export const ceoService = {
       );
     }
 
-    await prisma.tenant.delete({ where: { id: tenantId } });
-    invalidateTenantConfigCache(tenantId);
+    try {
+      const sessionIds = await prisma.$transaction(async (tx) => {
+        const activeSessions = await tx.session.findMany({
+          where: { tenantId, revokedAt: null },
+          select: { id: true },
+        });
+        await tx.tenant.delete({ where: { id: tenantId } });
+        return activeSessions.map((s) => s.id);
+      });
 
-    await writePlatformAudit(
-      actorUsername,
-      "CEO_DELETE_TENANT",
-      "Tenant",
-      existing.slug,
-      `Permanently deleted college '${existing.name}' (slug='${existing.slug}') and all isolated tenant data`
-    );
+      invalidateTenantConfigCache(tenantId);
+      for (const sid of sessionIds) invalidateSessionCache(sid);
 
-    return { ok: true };
+      await writePlatformAudit(
+        actorUsername,
+        "CEO_DELETE_TENANT",
+        "Tenant",
+        existing.slug,
+        `Permanently deleted college '${existing.name}' (slug='${existing.slug}') and all isolated tenant data`
+      );
+
+      return { ok: true };
+    } catch (err) {
+      mapPrismaError(err, { notFound: "College not found" });
+    }
   },
 
   async listTenantAdmins(tenantId: string) {
@@ -418,64 +479,77 @@ export const ceoService = {
     userId: string,
     newPassword: string
   ) {
-    if (!tenantId || !userId || newPassword.length < 6) {
-      throw new ServiceError(
-        "tenantId, userId, and password (min 6 chars) are required",
-        400
-      );
+    if (!tenantId || !userId) {
+      throw new ServiceError("tenantId and userId are required", 400);
     }
-
-    const target = await prisma.user.findFirst({
-      where: {
-        id: userId,
-        tenantId,
-        role: { in: [Role.SUPER_ADMIN, Role.DEAN] },
-      },
-      include: { tenant: { select: { slug: true, name: true } } },
-    });
-    if (!target) {
-      throw new ServiceError("Admin/Dean account not found for this college", 404);
-    }
+    assertValidPasswordInput(newPassword, 6);
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
-    const activeSessions = await prisma.session.findMany({
-      where: { userId: target.id, revokedAt: null },
-      select: { id: true },
-    });
 
-    await Promise.all([
-      prisma.user.update({
-        where: { id: target.id },
-        data: { passwordHash },
-      }),
-      prisma.session.updateMany({
-        where: { userId: target.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      }),
-    ]);
+    try {
+      const { target, revokedIds } = await prisma.$transaction(async (tx) => {
+        const found = await tx.user.findFirst({
+          where: {
+            id: userId,
+            tenantId,
+            role: { in: [Role.SUPER_ADMIN, Role.DEAN] },
+          },
+          include: { tenant: { select: { slug: true, name: true } } },
+        });
+        if (!found) {
+          throw new ServiceError(
+            "Admin/Dean account not found for this college",
+            404
+          );
+        }
 
-    for (const s of activeSessions) invalidateSessionCache(s.id);
+        const activeSessions = await tx.session.findMany({
+          where: { userId: found.id, revokedAt: null },
+          select: { id: true },
+        });
 
-    const summary = `Platform CEO reset password for ${target.role} '${target.username}' at college '${target.tenant?.slug}'`;
-    await Promise.all([
-      writePlatformAudit(
-        actorUsername,
-        "CEO_RESET_ADMIN_PASSWORD",
-        "User",
-        `${target.tenant?.slug}/${target.username}`,
-        summary
-      ),
-      writePlatformAudit(
-        actorUsername,
-        "CEO_RESET_ADMIN_PASSWORD",
-        "User",
-        target.username,
-        summary,
-        undefined,
-        tenantId
-      ),
-    ]);
+        await tx.user.update({
+          where: { id: found.id },
+          data: { passwordHash },
+        });
+        if (activeSessions.length > 0) {
+          await tx.session.updateMany({
+            where: { userId: found.id, revokedAt: null },
+            data: { revokedAt: new Date() },
+          });
+        }
 
-    return { ok: true };
+        return {
+          target: found,
+          revokedIds: activeSessions.map((s) => s.id),
+        };
+      });
+
+      for (const sid of revokedIds) invalidateSessionCache(sid);
+
+      const summary = `Platform CEO reset password for ${target.role} '${target.username}' at college '${target.tenant?.slug}'`;
+      await Promise.all([
+        writePlatformAudit(
+          actorUsername,
+          "CEO_RESET_ADMIN_PASSWORD",
+          "User",
+          `${target.tenant?.slug}/${target.username}`,
+          summary
+        ),
+        writePlatformAudit(
+          actorUsername,
+          "CEO_RESET_ADMIN_PASSWORD",
+          "User",
+          target.username,
+          summary,
+          undefined,
+          tenantId
+        ),
+      ]);
+
+      return { ok: true };
+    } catch (err) {
+      mapPrismaError(err, { notFound: "Admin/Dean account not found" });
+    }
   },
 };

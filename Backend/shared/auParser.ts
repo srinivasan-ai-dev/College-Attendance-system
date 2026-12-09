@@ -15,6 +15,28 @@ export interface ParsedRegNo {
   yearOfStudy: number;
 }
 
+export function isValidDate(date: Date): boolean {
+  return date instanceof Date && !Number.isNaN(date.getTime());
+}
+
+export function parseValidDate(raw?: string | number | Date | null): Date | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const d = raw instanceof Date ? raw : new Date(raw);
+  return isValidDate(d) ? d : null;
+}
+
+export function hasCsvFormulaPrefix(value: string): boolean {
+  return /^[\s\t\r]*[=+\-@]/.test(value);
+}
+
+export function sanitizeCsvUnsafeText(raw: string): string {
+  // Strip ASCII control characters and any leading whitespace/formula operators iteratively
+  return raw
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/^[\s=+\-@]+/, "")
+    .trim();
+}
+
 function decodeBase64(b64: string): string {
   let normalized = b64.trim().replace(/-/g, "+").replace(/_/g, "/");
   while (normalized.length % 4 !== 0) {
@@ -44,8 +66,9 @@ export function extractRegNoFromQR(qrText: string): {
       return { valid: false, error: "Not a valid Anna University ID QR" };
     }
 
+    const host = url.hostname.toLowerCase();
     const isAuHost =
-      url.hostname.toLowerCase().includes("auegov.ac.in") &&
+      (host === "auegov.ac.in" || host.endsWith(".auegov.ac.in")) &&
       url.pathname.toLowerCase().includes("qrstudentidcard");
 
     if (!isAuHost) {
@@ -68,7 +91,7 @@ export function extractRegNoFromQR(qrText: string): {
   }
 }
 
-export function getISTParts(date: Date = new Date()): {
+export function getISTParts(inputDate: Date = new Date()): {
   year: number;
   month: number;
   day: number;
@@ -78,6 +101,8 @@ export function getISTParts(date: Date = new Date()): {
   dateKey: string;
   timeFormatted: string;
 } {
+  const date = isValidDate(inputDate) ? inputDate : new Date();
+
   const formatter = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata",
     year: "numeric",
@@ -120,7 +145,8 @@ export function calculateYearOfStudy(
   const { year, month } = getISTParts(referenceDate);
   const academicYearStart = month >= 6 ? year : year - 1;
   const rawYear = academicYearStart - batchYear + 1;
-  return Math.max(1, Math.min(4, rawYear));
+  // Supports 4-year BE/BTech as well as 5-year B.Arch / Integrated programs
+  return Math.max(1, Math.min(5, rawYear));
 }
 
 export function parseRegisterNumber(
@@ -136,6 +162,11 @@ export function parseRegisterNumber(
   const collegeCode = cleaned.slice(0, 4);
   const yy = parseInt(cleaned.slice(4, 6), 10);
   const batchYear = 2000 + yy;
+  const { year: currentYear } = getISTParts(referenceDate);
+  if (batchYear < 2000 || batchYear > currentYear + 1) {
+    return null;
+  }
+
   const deptCode = cleaned.slice(6, 9);
   const department = deptMap[deptCode] || `DEPT-${deptCode}`;
   const yearOfStudy = calculateYearOfStudy(batchYear, referenceDate);
@@ -154,33 +185,36 @@ export function calculateMinutesLate(
   scanDate: Date,
   cutoffTime: string = "09:00"
 ): number {
+  const safeCutoff = /^\d{2}:\d{2}$/.test(cutoffTime) ? cutoffTime : "09:00";
   const { hour, minute } = getISTParts(scanDate);
-  const [cutoffHStr, cutoffMStr] = cutoffTime.split(":");
-  const cutoffH = parseInt(cutoffHStr || "9", 10);
-  const cutoffM = parseInt(cutoffMStr || "0", 10);
+  const [cutoffHStr, cutoffMStr] = safeCutoff.split(":");
+  const cutoffH = Math.min(23, Math.max(0, parseInt(cutoffHStr || "9", 10) || 9));
+  const cutoffM = Math.min(59, Math.max(0, parseInt(cutoffMStr || "0", 10) || 0));
 
   return Math.max(0, hour * 60 + minute - (cutoffH * 60 + cutoffM));
 }
 
 export function formatYearLabel(year: number): string {
-  switch (year) {
+  const n = Math.max(1, Math.round(year || 1));
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th Yr`;
+  switch (n % 10) {
     case 1:
-      return "1st Yr";
+      return `${n}st Yr`;
     case 2:
-      return "2nd Yr";
+      return `${n}nd Yr`;
     case 3:
-      return "3rd Yr";
-    case 4:
-      return "4th Yr";
+      return `${n}rd Yr`;
     default:
-      return `${year}th Yr`;
+      return `${n}th Yr`;
   }
 }
 
 export function formatCutoffDisplay(cutoffTime: string): string {
-  const [hStr, mStr] = cutoffTime.split(":");
-  const h = parseInt(hStr || "9", 10);
-  const m = parseInt(mStr || "0", 10);
+  const safeCutoff = /^\d{2}:\d{2}$/.test(cutoffTime) ? cutoffTime : "09:00";
+  const [hStr, mStr] = safeCutoff.split(":");
+  const h = Math.min(23, Math.max(0, parseInt(hStr || "9", 10) || 9));
+  const m = Math.min(59, Math.max(0, parseInt(mStr || "0", 10) || 0));
   const period = h >= 12 ? "PM" : "AM";
   const displayH = h % 12 === 0 ? 12 : h % 12;
   return `${String(displayH).padStart(2, "0")}:${String(m).padStart(

@@ -1,12 +1,23 @@
 import http from "node:http";
-import { AuthUser, UserRole, verifyAuthToken } from "./authMiddleware";
+import {
+  getTenantConfigCached,
+  isSessionActiveCached,
+  isTenantActive,
+} from "../../Database/client";
+import {
+  AuthUser,
+  safeCompareSecret,
+  UserRole,
+  verifyAuthToken,
+} from "./authMiddleware";
 
 try {
-  // Node 20.12+ / 24 native .env loader (zero external dependency)
   process.loadEnvFile?.();
 } catch {
   // Ignore if .env is not present (e.g., cloud env vars)
 }
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB strict request body cap
 
 export class ServiceError extends Error {
   constructor(
@@ -35,56 +46,40 @@ interface RouteDef {
   handler: ServiceHandler;
 }
 
-async function resolveUser(
+function verifyInternalGatewaySecret(
+  headers: http.IncomingHttpHeaders
+): boolean {
+  const configured = process.env.INTERNAL_SERVICE_SECRET?.trim();
+  if (!configured) {
+    // Reject unauthenticated microservice traffic in production if shared secret is absent
+    return process.env.NODE_ENV !== "production";
+  }
+  const presented = headers["x-internal-gateway-secret"];
+  return typeof presented === "string" && safeCompareSecret(presented, configured);
+}
+
+async function resolveAuthenticatedUser(
   headers: http.IncomingHttpHeaders
 ): Promise<AuthUser | null> {
-  // Always prefer cryptographic JWT bearer verification
+  // Never fall back to raw spoofable x-user-* headers — require cryptographic JWT
   const authHeader = headers["authorization"];
-  if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-    const verified = await verifyAuthToken(authHeader.slice(7));
-    if (verified) return verified;
+  if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
+    return null;
   }
 
-  const userId = headers["x-user-id"];
-  const username = headers["x-user-name"];
-  const role = headers["x-user-role"];
-  const department = headers["x-user-dept"];
-  const tenantIdHeader = headers["x-tenant-id"];
-  const tenantSlugHeader = headers["x-tenant-slug"];
-  const sessionIdHeader = headers["x-session-id"];
+  const verified = await verifyAuthToken(authHeader.slice(7));
+  if (!verified) return null;
 
-  if (
-    typeof userId === "string" &&
-    typeof username === "string" &&
-    typeof role === "string" &&
-    typeof sessionIdHeader === "string" &&
-    sessionIdHeader.trim()
-  ) {
-    const parsedRole = role as UserRole;
-    const tenantId =
-      typeof tenantIdHeader === "string" && tenantIdHeader.trim()
-        ? tenantIdHeader.trim()
-        : null;
-    const tenantSlug =
-      typeof tenantSlugHeader === "string" && tenantSlugHeader.trim()
-        ? tenantSlugHeader.trim()
-        : null;
+  const sessionValid = await isSessionActiveCached(verified.sessionId);
+  if (!sessionValid) return null;
 
-    if (parsedRole !== "CEO" && !tenantId) return null;
-    if (parsedRole === "CEO" && tenantId !== null) return null;
-
-    return {
-      userId,
-      username,
-      role: parsedRole,
-      department:
-        typeof department === "string" && department ? department : null,
-      tenantId,
-      tenantSlug,
-      sessionId: sessionIdHeader.trim(),
-    };
+  if (verified.role !== "CEO") {
+    if (!verified.tenantId) return null;
+    const config = await getTenantConfigCached(verified.tenantId);
+    if (!isTenantActive(config)) return null;
   }
-  return null;
+
+  return verified;
 }
 
 function readJsonBody(
@@ -92,17 +87,38 @@ function readJsonBody(
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    let totalBytes = 0;
+    let settled = false;
+
+    req.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        settled = true;
+        reject(new ServiceError("Payload too large", 413));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on("end", () => {
+      if (settled) return;
       const raw = Buffer.concat(chunks).toString("utf-8").trim();
       if (!raw) return resolve({});
       try {
-        resolve(JSON.parse(raw) as Record<string, unknown>);
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          reject(new ServiceError("Request body must be a JSON object", 400));
+          return;
+        }
+        resolve(parsed as Record<string, unknown>);
       } catch {
         reject(new ServiceError("Invalid JSON body", 400));
       }
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      if (!settled) reject(err);
+    });
   });
 }
 
@@ -120,11 +136,17 @@ export function createMicroservice(serviceName: string, defaultPort: number) {
 
   const server = http.createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store, private");
     const method = (req.method || "GET").toUpperCase();
     const url = new URL(req.url || "/", `http://localhost:${defaultPort}`);
     const path = url.pathname;
 
     if (method === "GET" && path === "/health") {
+      if (!verifyInternalGatewaySecret(req.headers)) {
+        res.statusCode = 403;
+        res.end(JSON.stringify({ error: "Forbidden" }));
+        return;
+      }
       res.statusCode = 200;
       res.end(
         JSON.stringify({
@@ -144,9 +166,12 @@ export function createMicroservice(serviceName: string, defaultPort: number) {
     }
 
     try {
-      const user = await resolveUser(req.headers);
+      if (!verifyInternalGatewaySecret(req.headers)) {
+        throw new ServiceError("Forbidden internal gateway request", 403);
+      }
 
-      // Shared DRY RBAC enforcement at the microservice boundary
+      const user = await resolveAuthenticatedUser(req.headers);
+
       if (def.allowedRoles !== "PUBLIC") {
         if (!user) throw new ServiceError("Unauthorized", 401);
         if (!def.allowedRoles.includes(user.role)) {
@@ -170,22 +195,27 @@ export function createMicroservice(serviceName: string, defaultPort: number) {
       res.statusCode = result.status ?? 200;
       res.end(JSON.stringify(result.data));
     } catch (err: unknown) {
-      const statusCode =
-        err instanceof ServiceError ? err.statusCode : 500;
-      const extra = err instanceof ServiceError ? err.extra || {} : {};
-      const message =
-        err instanceof Error ? err.message : "Internal microservice error";
+      if (err instanceof ServiceError) {
+        res.statusCode = err.statusCode;
+        res.end(
+          JSON.stringify({ error: err.message, ...(err.extra || {}) })
+        );
+        return;
+      }
 
-      res.statusCode = statusCode;
-      res.end(JSON.stringify({ error: message, ...extra }));
+      console.error(`[${serviceName}] Unhandled error:`, err);
+      res.statusCode = 500;
+      res.end(JSON.stringify({ error: "Internal microservice error" }));
     }
   });
+
+  const host = process.env.SERVICE_HOST || "127.0.0.1";
 
   return {
     route,
     start: (port = defaultPort) => {
-      server.listen(port, () => {
-        console.log(`[${serviceName}] listening on http://localhost:${port}`);
+      server.listen(port, host, () => {
+        console.log(`[${serviceName}] listening on http://${host}:${port}`);
       });
     },
   };

@@ -4,6 +4,7 @@ import { useEffect, useState, FormEvent } from "react";
 import { Lock, User, ArrowRight, AlertCircle, Building2 } from "lucide-react";
 import { Shell } from "@/features/shared/Shell";
 import { PasswordInput } from "@/features/shared/PasswordInput";
+import { purgeClientAuthCaches } from "@/lib/apiClient";
 
 const LAST_COLLEGE_KEY = "gatepass_last_college_slug";
 
@@ -21,7 +22,7 @@ export default function LoginPage() {
 
     if (collegeParam) {
       setTenantSlug(collegeParam);
-    } else {
+    } else if (reason !== "suspended") {
       try {
         const saved = window.localStorage.getItem(LAST_COLLEGE_KEY);
         if (saved) setTenantSlug(saved);
@@ -32,12 +33,26 @@ export default function LoginPage() {
 
     if (reason === "revoked") {
       setError("Your device session was revoked or expired. Please sign in again.");
-      fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+      void purgeClientAuthCaches({ keepOfflineQueue: true });
+      fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      }).catch(() => {});
     } else if (reason === "suspended") {
       setError(
         "This campus portal is temporarily unavailable. Contact your administrator."
       );
-      fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+      setTenantSlug("");
+      try {
+        window.localStorage.removeItem(LAST_COLLEGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      void purgeClientAuthCaches({ keepOfflineQueue: true });
+      fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      }).catch(() => {});
     }
   }, []);
 
@@ -52,6 +67,7 @@ export default function LoginPage() {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
         body: JSON.stringify({
           tenantSlug: cleanedSlug,
           username: username.trim(),
@@ -59,9 +75,22 @@ export default function LoginPage() {
         }),
       });
 
-      const data = await res.json();
+      const raw = await res.text();
+      let data: {
+        error?: string;
+        redirectTo?: string;
+        user?: { tenantSlug?: string };
+      } = {};
+      if (raw) {
+        try {
+          data = JSON.parse(raw) as typeof data;
+        } catch {
+          data = {};
+        }
+      }
+
       if (!res.ok) {
-        setError(data.error || "Invalid credentials");
+        setError(data.error || `Sign in failed (${res.status}).`);
         setLoading(false);
         return;
       }

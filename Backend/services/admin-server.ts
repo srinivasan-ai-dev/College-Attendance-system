@@ -10,14 +10,17 @@ const PORT = Number(process.env.ADMIN_SERVICE_PORT || 4004);
 const app = createMicroservice("admin-service", PORT);
 
 app.route("POST", "/students", ["SUPER_ADMIN"], async ({ body, user }) => {
-  const students = Array.isArray(body.students)
-    ? (body.students as StudentImportInput[])
-    : [];
+  if (!Array.isArray(body.students)) {
+    return {
+      status: 400,
+      data: { error: "Expected an array of students." },
+    };
+  }
   return {
     status: 200,
     data: await adminService.bulkImportStudents(
       user!.tenantId!,
-      students,
+      body.students as StudentImportInput[],
       user!.username
     ),
   };
@@ -121,10 +124,7 @@ app.route("PUT", "/settings", ["SUPER_ADMIN"], async ({ body, user }) => ({
         typeof body.collegeName === "string" ? body.collegeName : undefined,
       cutoffTime:
         typeof body.cutoffTime === "string" ? body.cutoffTime : undefined,
-      deptMapJson:
-        body.deptMapJson && typeof body.deptMapJson === "object"
-          ? (body.deptMapJson as Record<string, string>)
-          : undefined,
+      deptMapJson: body.deptMapJson as Record<string, string> | undefined,
     }),
   },
 }));

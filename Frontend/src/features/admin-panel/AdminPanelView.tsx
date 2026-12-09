@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Papa from "papaparse";
 import {
   Upload,
@@ -23,6 +23,7 @@ import {
   Smartphone,
   ShieldOff,
   RefreshCw,
+  Eye,
 } from "lucide-react";
 import {
   DEFAULT_DEPT_MAP,
@@ -32,6 +33,7 @@ import {
   parseRegisterNumber,
 } from "@backend/shared/auParser";
 import type { UserRole } from "@backend/shared/authMiddleware";
+import { ApiFetchError, apiFetch } from "@/lib/apiClient";
 import { PasswordInput } from "@/features/shared/PasswordInput";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 
@@ -51,6 +53,7 @@ interface ParsedStudentRow {
 }
 
 interface DeptMappingRow {
+  uid: string;
   code: string;
   name: string;
 }
@@ -102,6 +105,37 @@ interface AdminPanelViewProps {
 
 type AdminTab = "students" | "users" | "sessions" | "database" | "settings";
 
+let deptUidSeq = 0;
+function nextDeptUid(): string {
+  deptUidSeq += 1;
+  return `dept-row-${deptUidSeq}`;
+}
+
+function formatISTDateTime(value: unknown): string {
+  if (!value) return "—";
+  const d = new Date(String(value));
+  if (Number.isNaN(d.getTime())) return String(value);
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(d);
+}
+
+function extractCsvField(
+  normalizedRow: Record<string, string>,
+  aliases: string[]
+): string {
+  for (const alias of aliases) {
+    if (normalizedRow[alias]) return normalizedRow[alias];
+  }
+  return "";
+}
+
 export function AdminPanelView({
   initialCollegeName,
   initialCutoffTime,
@@ -114,7 +148,6 @@ export function AdminPanelView({
     text: string;
   } | null>(null);
 
-  // Global confirmation modal for ALL sensitive actions
   const [confirmState, setConfirmState] = useState<{
     title: string;
     description: string;
@@ -129,6 +162,11 @@ export function AdminPanelView({
   const [parsedRows, setParsedRows] = useState<ParsedStudentRow[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const [studentCount, setStudentCount] = useState<number | null>(null);
+  const [importProgress, setImportProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const csvFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Tab 2: Users
   const [users, setUsers] = useState<UserRow[]>([]);
@@ -150,16 +188,21 @@ export function AdminPanelView({
   const [dbRole, setDbRole] = useState("ALL");
   const [dbSearch, setDbSearch] = useState("");
   const [dbRows, setDbRows] = useState<Array<Record<string, unknown>>>([]);
+  const [dbHasMore, setDbHasMore] = useState(false);
   const [dbLoading, setDbLoading] = useState(false);
   const [dbError, setDbError] = useState("");
   const [dbEditIndex, setDbEditIndex] = useState<number | null>(null);
   const [dbEditDraft, setDbEditDraft] = useState<Record<string, string>>({});
+  const [inspectRow, setInspectRow] = useState<Record<string, unknown> | null>(
+    null
+  );
 
-  // Tab 4: Settings, Passed-out Batches & Audit Log
+  // Tab 5: Settings, Passed-out Batches & Audit Log
   const [collegeName, setCollegeName] = useState(initialCollegeName);
   const [cutoffTime, setCutoffTime] = useState(initialCutoffTime);
   const [deptRows, setDeptRows] = useState<DeptMappingRow[]>(() =>
     Object.entries(initialDeptMap || DEFAULT_DEPT_MAP).map(([code, name]) => ({
+      uid: nextDeptUid(),
       code,
       name,
     }))
@@ -169,6 +212,33 @@ export function AdminPanelView({
   const [activeBatches, setActiveBatches] = useState<BatchCount[]>([]);
   const [graduatedBatches, setGraduatedBatches] = useState<BatchCount[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
+  const [panelRefreshing, setPanelRefreshing] = useState(false);
+
+  const mountedRef = useRef(true);
+  const bannerTimerRef = useRef<number | null>(null);
+  const dbAbortRef = useRef<AbortController | null>(null);
+  const panelAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      dbAbortRef.current?.abort();
+      panelAbortRef.current?.abort();
+      if (bannerTimerRef.current !== null) {
+        window.clearTimeout(bannerTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!inspectRow) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setInspectRow(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [inspectRow]);
 
   const activeDeptMap: Record<string, string> = {};
   for (const row of deptRows) {
@@ -179,61 +249,89 @@ export function AdminPanelView({
   const deptOptions = Array.from(new Set(Object.values(activeDeptMap)));
   const hasDean = users.some((u) => u.role === "DEAN");
 
-  const showBanner = (type: "success" | "error", text: string) => {
+  const showBanner = useCallback((type: "success" | "error", text: string) => {
+    if (!mountedRef.current) return;
     setBanner({ type, text });
-    setTimeout(() => setBanner(null), 4000);
-  };
-
-  const loadPanelData = useCallback(async () => {
-    try {
-      const [usersRes, sessionsRes, cacheRes, logsRes, batchesRes] =
-        await Promise.all([
-          fetch("/api/admin/users", { cache: "no-store" }),
-          fetch("/api/admin/sessions", { cache: "no-store" }),
-          fetch("/api/students/cache", { cache: "no-store" }),
-          fetch("/api/admin/audit-logs", { cache: "no-store" }),
-          fetch("/api/admin/students/batches", { cache: "no-store" }),
-        ]);
-      if (usersRes.ok) {
-        const data = await usersRes.json();
-        setUsers(data.users || []);
-      }
-      if (sessionsRes.ok) {
-        const sessData = await sessionsRes.json();
-        setSessions(sessData.sessions || []);
-      }
-      if (cacheRes.ok) {
-        const cacheData = await cacheRes.json();
-        setStudentCount(Object.keys(cacheData.students || {}).length);
-      }
-      if (logsRes.ok) {
-        const logsData = await logsRes.json();
-        setAuditLogs(logsData.logs || []);
-      }
-      if (batchesRes.ok) {
-        const batchData = await batchesRes.json();
-        setActiveBatches(batchData.activeBatches || []);
-        setGraduatedBatches(batchData.graduatedBatches || []);
-      }
-    } catch {
-      // Ignore
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current);
     }
+    bannerTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) setBanner(null);
+    }, 4500);
   }, []);
 
+  const loadPanelData = useCallback(
+    async (silent = false) => {
+      panelAbortRef.current?.abort();
+      const controller = new AbortController();
+      panelAbortRef.current = controller;
+
+      if (!silent) setPanelRefreshing(true);
+      try {
+        const [usersData, sessData, logsData, batchData] = await Promise.all([
+          apiFetch<{ users?: UserRow[] }>("/api/admin/users", {
+            signal: controller.signal,
+            timeoutMs: 12000,
+          }),
+          apiFetch<{ sessions?: ActiveSessionRow[] }>("/api/admin/sessions", {
+            signal: controller.signal,
+            timeoutMs: 12000,
+          }),
+          apiFetch<{ logs?: AuditLogRow[] }>("/api/admin/audit-logs", {
+            signal: controller.signal,
+            timeoutMs: 12000,
+          }),
+          apiFetch<{
+            activeStudentCount?: number;
+            activeBatches?: BatchCount[];
+            graduatedBatches?: BatchCount[];
+          }>("/api/admin/students/batches", {
+            signal: controller.signal,
+            timeoutMs: 12000,
+          }),
+        ]);
+
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setUsers(usersData.users || []);
+        setSessions(sessData.sessions || []);
+        setAuditLogs(logsData.logs || []);
+        setActiveBatches(batchData.activeBatches || []);
+        setGraduatedBatches(batchData.graduatedBatches || []);
+        if (typeof batchData.activeStudentCount === "number") {
+          setStudentCount(batchData.activeStudentCount);
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        if (err instanceof ApiFetchError && err.redirected) return;
+        if (!silent) {
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to load admin data."
+          );
+        }
+      } finally {
+        if (mountedRef.current && !silent) {
+          setPanelRefreshing(false);
+        }
+      }
+    },
+    [showBanner]
+  );
+
   useEffect(() => {
-    loadPanelData();
+    void loadPanelData(false);
   }, [loadPanelData]);
 
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState === "visible") {
-        loadPanelData();
+        void loadPanelData(true);
       }
     };
-    const interval = setInterval(refresh, 10000);
+    const interval = window.setInterval(refresh, 10000);
     document.addEventListener("visibilitychange", refresh);
     return () => {
-      clearInterval(interval);
+      window.clearInterval(interval);
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [loadPanelData]);
@@ -246,41 +344,51 @@ export function AdminPanelView({
       .filter(Boolean);
 
     const mapped: ParsedStudentRow[] = [];
+    const seenKeys = new Set<string>();
+
     for (const line of lines) {
-      let colA = "";
-      let colB = "";
-
-      if (line.includes("\t")) {
-        const parts = line.split("\t").map((p) => p.trim());
-        colA = parts[0] || "";
-        colB = parts[1] || "";
-      } else if (line.includes(",")) {
-        const parts = line.split(",").map((p) => p.trim());
-        colA = parts[0] || "";
-        colB = parts[1] || "";
-      } else {
-        const match12 = line.match(/(\d{12})/);
-        if (match12) {
-          colA = match12[1];
-          colB = line.replace(match12[1], "").trim();
-        }
-      }
-
       let regNo = "";
       let name = "";
-      if (/^\d{12}$/.test(colA)) {
-        regNo = colA;
-        name = colB;
-      } else if (/^\d{12}$/.test(colB)) {
-        regNo = colB;
-        name = colA;
+
+      if (line.includes("\t") || line.includes(",")) {
+        const delim = line.includes("\t") ? "\t" : ",";
+        const cells = line
+          .split(delim)
+          .map((c) => c.trim())
+          .filter(Boolean);
+
+        const regIdx = cells.findIndex((c) => /^\d{12}$/.test(c));
+        if (regIdx === -1) continue;
+        regNo = cells[regIdx];
+
+        const otherCells = cells
+          .filter((_, idx) => idx !== regIdx)
+          .filter(
+            (c) =>
+              !/^\d{1,5}$/.test(c) &&
+              !/^(s\.?\s*no|sl\.?\s*no|sno|name|student\s*name|reg(?:ister)?\s*no)$/i.test(
+                c
+              )
+          );
+        name = otherCells[0] || "";
       } else {
-        continue;
+        const match12 = line.match(/(\d{12})/);
+        if (!match12) continue;
+        regNo = match12[1];
+        name = line
+          .replace(match12[1], "")
+          .replace(/^\d{1,4}[\s.)/-]+/, "")
+          .trim();
       }
 
       if (!name) continue;
       const parsed = parseRegisterNumber(regNo, activeDeptMap);
       if (!parsed) continue;
+
+      const dedupKey = `${regNo}:${parsed.department}`;
+      if (seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+
       mapped.push({
         regNo,
         name: name.toUpperCase(),
@@ -292,7 +400,7 @@ export function AdminPanelView({
     if (mapped.length === 0) {
       showBanner(
         "error",
-        "No valid 2-column rows detected. Paste rows with Name and 12-digit Register No."
+        "No valid rows detected. Include Name and 12-digit Register No."
       );
       return;
     }
@@ -300,7 +408,7 @@ export function AdminPanelView({
     setParsedRows(mapped);
     showBanner(
       "success",
-      `Parsed ${mapped.length} students. Review preview and click Import.`
+      `Parsed ${mapped.length} unique student row(s). Review preview and click Import.`
     );
   };
 
@@ -310,19 +418,42 @@ export function AdminPanelView({
       skipEmptyLines: true,
       complete: (results) => {
         const mapped: ParsedStudentRow[] = [];
-        for (const row of results.data) {
-          const regNo = (
-            row.reg_no ||
-            row.regNo ||
-            row.REGISTER_NO ||
-            row["Reg no"] ||
-            row["Reg No"] ||
-            ""
-          ).trim();
-          const name = (row.name || row.NAME || row.Name || "").trim();
+        const seenKeys = new Set<string>();
+
+        for (const rawRow of results.data) {
+          const normalized: Record<string, string> = {};
+          for (const [k, v] of Object.entries(rawRow)) {
+            const cleanKey = k
+              .replace(/^\ufeff/, "")
+              .toLowerCase()
+              .replace(/[^a-z0-9]/g, "");
+            if (cleanKey && typeof v === "string") {
+              normalized[cleanKey] = v.trim();
+            }
+          }
+
+          const regNo = extractCsvField(normalized, [
+            "regno",
+            "registerno",
+            "registernumber",
+            "rollno",
+            "reg",
+          ]);
+          const name = extractCsvField(normalized, [
+            "name",
+            "studentname",
+            "fullname",
+            "student",
+          ]);
+
           if (!/^\d{12}$/.test(regNo) || !name) continue;
           const parsed = parseRegisterNumber(regNo, activeDeptMap);
           if (!parsed) continue;
+
+          const dedupKey = `${regNo}:${parsed.department}`;
+          if (seenKeys.has(dedupKey)) continue;
+          seenKeys.add(dedupKey);
+
           mapped.push({
             regNo,
             name: name.toUpperCase(),
@@ -330,6 +461,7 @@ export function AdminPanelView({
             batchYear: parsed.batchYear,
           });
         }
+
         if (mapped.length === 0) {
           showBanner(
             "error",
@@ -338,6 +470,10 @@ export function AdminPanelView({
           return;
         }
         setParsedRows(mapped);
+        showBanner(
+          "success",
+          `Parsed ${mapped.length} unique CSV student row(s).`
+        );
       },
       error: () => showBanner("error", "Failed to parse CSV file."),
     });
@@ -345,33 +481,58 @@ export function AdminPanelView({
 
   const requestImportStudents = () => {
     if (parsedRows.length === 0) return;
+    const rowsSnapshot = [...parsedRows];
     setConfirmState({
       title: "Confirm Bulk Student Import",
-      description: `Import ${parsedRows.length} student record(s) into the Student database? Existing duplicates will be skipped.`,
-      confirmLabel: `Import ${parsedRows.length} Students`,
+      description: `Import ${rowsSnapshot.length} student record(s) into the Student database? Existing duplicates will be skipped.`,
+      confirmLabel: `Import ${rowsSnapshot.length} Students`,
       onConfirm: async () => {
-        const res = await fetch("/api/admin/students", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ students: parsedRows }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showBanner("error", data.error || "Import failed");
-          return;
+        const CHUNK = 500;
+        let totalImported = 0;
+        let totalSkipped = 0;
+        setImportProgress({ done: 0, total: rowsSnapshot.length });
+        try {
+          for (let offset = 0; offset < rowsSnapshot.length; offset += CHUNK) {
+            const chunk = rowsSnapshot.slice(offset, offset + CHUNK);
+            const data = await apiFetch<{
+              importedCount?: number;
+              skippedCount?: number;
+            }>("/api/admin/students", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ students: chunk }),
+              timeoutMs: 25000,
+            });
+            totalImported += data.importedCount ?? 0;
+            totalSkipped += data.skippedCount ?? 0;
+            if (mountedRef.current) {
+              setImportProgress({
+                done: Math.min(rowsSnapshot.length, offset + chunk.length),
+                total: rowsSnapshot.length,
+              });
+            }
+          }
+          showBanner(
+            "success",
+            `Imported ${totalImported} new students (${totalSkipped} duplicates skipped).`
+          );
+          setParsedRows([]);
+          setExcelPasteText("");
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Bulk import failed."
+          );
+        } finally {
+          if (mountedRef.current) setImportProgress(null);
         }
-        showBanner(
-          "success",
-          `Imported ${data.importedCount ?? parsedRows.length} new students.`
-        );
-        setParsedRows([]);
-        setExcelPasteText("");
-        await loadPanelData();
       },
     });
   };
 
-  // Tab 2: Users (with confirmations)
+  // Tab 2: Users
   const requestCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
     const uname = newUsername.trim();
@@ -382,25 +543,29 @@ export function AdminPanelView({
       }?`,
       confirmLabel: "Create Account",
       onConfirm: async () => {
-        const res = await fetch("/api/admin/users", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            username: uname,
-            password: newPassword,
-            role: newRole,
-            department: newRole === "STAFF" ? newDept : null,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showBanner("error", data.error || "Failed to create user");
-          return;
+        try {
+          const data = await apiFetch<{ user: UserRow }>("/api/admin/users", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              username: uname,
+              password: newPassword,
+              role: newRole,
+              department: newRole === "STAFF" ? newDept : null,
+            }),
+            timeoutMs: 12000,
+          });
+          showBanner("success", `User "${data.user.username}" created.`);
+          setNewUsername("");
+          setNewPassword("");
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to create user."
+          );
         }
-        showBanner("success", `User "${data.user.username}" created.`);
-        setNewUsername("");
-        setNewPassword("");
-        await loadPanelData();
       },
     });
   };
@@ -410,24 +575,29 @@ export function AdminPanelView({
       showBanner("error", "Password must be at least 6 characters.");
       return;
     }
+    const nextPwd = resetPasswordVal;
     setConfirmState({
       title: "Confirm Password Reset",
-      description: `Reset the login password for "${u.username}" (${u.role})?`,
+      description: `Reset the login password for "${u.username}" (${u.role})? Existing login sessions for this user will be revoked.`,
       confirmLabel: "Reset Password",
       onConfirm: async () => {
-        const res = await fetch("/api/admin/users", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: u.id, password: resetPasswordVal }),
-        });
-        if (res.ok) {
+        try {
+          await apiFetch("/api/admin/users", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: u.id, password: nextPwd }),
+            timeoutMs: 12000,
+          });
           showBanner("success", `Password reset for "${u.username}".`);
           setResetUserId(null);
           setResetPasswordVal("");
-          await loadPanelData();
-        } else {
-          const data = await res.json();
-          showBanner("error", data.error || "Failed to reset password");
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to reset password."
+          );
         }
       },
     });
@@ -440,16 +610,19 @@ export function AdminPanelView({
       confirmLabel: "Yes, Delete User",
       destructive: true,
       onConfirm: async () => {
-        const res = await fetch(
-          `/api/admin/users?id=${encodeURIComponent(u.id)}`,
-          { method: "DELETE" }
-        );
-        if (res.ok) {
+        try {
+          await apiFetch(`/api/admin/users?id=${encodeURIComponent(u.id)}`, {
+            method: "DELETE",
+            timeoutMs: 12000,
+          });
           showBanner("success", `Deleted user "${u.username}".`);
-          await loadPanelData();
-        } else {
-          const data = await res.json();
-          showBanner("error", data.error || "Failed to delete user");
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to delete user."
+          );
         }
       },
     });
@@ -463,19 +636,22 @@ export function AdminPanelView({
       confirmLabel: "Revoke Key",
       destructive: true,
       onConfirm: async () => {
-        const res = await fetch(
-          `/api/admin/sessions?id=${encodeURIComponent(s.id)}`,
-          { method: "DELETE" }
-        );
-        if (res.ok) {
+        try {
+          await apiFetch(
+            `/api/admin/sessions?id=${encodeURIComponent(s.id)}`,
+            { method: "DELETE", timeoutMs: 12000 }
+          );
           showBanner(
             "success",
             `Revoked access for "${s.username}" on ${s.deviceName}.`
           );
-          await loadPanelData();
-        } else {
-          const data = await res.json();
-          showBanner("error", data.error || "Failed to revoke session");
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to revoke session."
+          );
         }
       },
     });
@@ -489,63 +665,88 @@ export function AdminPanelView({
       confirmLabel: "Revoke All Others",
       destructive: true,
       onConfirm: async () => {
-        const res = await fetch("/api/admin/sessions", { method: "POST" });
-        const data = await res.json();
-        if (res.ok) {
+        try {
+          const data = await apiFetch<{ revokedCount?: number }>(
+            "/api/admin/sessions",
+            { method: "POST", timeoutMs: 12000 }
+          );
           showBanner(
             "success",
             `Revoked ${data.revokedCount ?? 0} other active session(s).`
           );
-          await loadPanelData();
-        } else {
-          showBanner("error", data.error || "Failed to revoke sessions");
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to revoke sessions."
+          );
         }
       },
     });
   };
 
   // Tab 4: Database Explorer (Contextual Queries)
-  const executeDbQuery = async (overrides?: {
-    table?: DbTableName;
-    department?: string;
-    batchYear?: string;
-    dateKey?: string;
-    role?: string;
-    search?: string;
-  }) => {
-    const t = overrides?.table ?? dbTable;
-    const deptVal = overrides?.department ?? dbDept;
-    const batchVal = overrides?.batchYear ?? dbBatch;
-    const dateVal = overrides?.dateKey ?? dbDateKey;
-    const roleVal = overrides?.role ?? dbRole;
-    const searchVal = overrides?.search ?? dbSearch;
+  const executeDbQuery = useCallback(
+    async (overrides?: {
+      table?: DbTableName;
+      department?: string;
+      batchYear?: string;
+      dateKey?: string;
+      role?: string;
+      search?: string;
+    }) => {
+      dbAbortRef.current?.abort();
+      const controller = new AbortController();
+      dbAbortRef.current = controller;
 
-    setDbError("");
-    setDbLoading(true);
-    setDbEditIndex(null);
-    try {
-      const params = new URLSearchParams({
-        table: t,
-        ...(deptVal !== "ALL" ? { department: deptVal } : {}),
-        ...(batchVal.trim() ? { batchYear: batchVal.trim() } : {}),
-        ...(dateVal.trim() ? { dateKey: dateVal.trim() } : {}),
-        ...(roleVal !== "ALL" ? { role: roleVal } : {}),
-        ...(searchVal.trim() ? { search: searchVal.trim() } : {}),
-      });
-      const res = await fetch(`/api/admin/db?${params.toString()}`, {
-        cache: "no-store",
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setDbRows([]);
-        setDbError(data.error || "Apply a filter to view records.");
-        return;
+      const t = overrides?.table ?? dbTable;
+      const deptVal = overrides?.department ?? dbDept;
+      const batchVal = overrides?.batchYear ?? dbBatch;
+      const dateVal = overrides?.dateKey ?? dbDateKey;
+      const roleVal = overrides?.role ?? dbRole;
+      const searchVal = overrides?.search ?? dbSearch;
+
+      setDbError("");
+      setDbLoading(true);
+      setDbEditIndex(null);
+      try {
+        const params = new URLSearchParams({
+          table: t,
+          ...(deptVal !== "ALL" ? { department: deptVal } : {}),
+          ...(batchVal.trim() ? { batchYear: batchVal.trim() } : {}),
+          ...(dateVal.trim() ? { dateKey: dateVal.trim() } : {}),
+          ...(roleVal !== "ALL" ? { role: roleVal } : {}),
+          ...(searchVal.trim() ? { search: searchVal.trim() } : {}),
+        });
+        const data = await apiFetch<{
+          rows?: Array<Record<string, unknown>>;
+          hasMore?: boolean;
+        }>(`/api/admin/db?${params.toString()}`, {
+          signal: controller.signal,
+          timeoutMs: 12000,
+        });
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setDbRows(data.rows || []);
+        setDbHasMore(Boolean(data.hasMore));
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        if (err instanceof ApiFetchError && err.redirected) return;
+        if (mountedRef.current) {
+          setDbRows([]);
+          setDbHasMore(false);
+          setDbError(
+            err instanceof Error ? err.message : "Apply a filter to view records."
+          );
+        }
+      } finally {
+        if (mountedRef.current && !controller.signal.aborted) {
+          setDbLoading(false);
+        }
       }
-      setDbRows(data.rows || []);
-    } finally {
-      setDbLoading(false);
-    }
-  };
+    },
+    [dbTable, dbDept, dbBatch, dbDateKey, dbRole, dbSearch]
+  );
 
   const runDbFilterQuery = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -555,6 +756,7 @@ export function AdminPanelView({
   const handleDbTableChange = (nextTable: DbTableName) => {
     setDbTable(nextTable);
     setDbRows([]);
+    setDbHasMore(false);
     setDbError("");
     setDbEditIndex(null);
 
@@ -586,7 +788,7 @@ export function AdminPanelView({
       nextTable === "User" ||
       nextTable === "LateEntry"
     ) {
-      executeDbQuery({
+      void executeDbQuery({
         table: nextTable,
         department: nextDept,
         batchYear: nextBatch,
@@ -598,26 +800,51 @@ export function AdminPanelView({
   };
 
   const requestDbSaveEdit = (row: Record<string, unknown>) => {
+    if (dbTable === "Student") {
+      const batchNum = Number(dbEditDraft.batchYear ?? row.batchYear);
+      if (!Number.isInteger(batchNum) || batchNum < 2000 || batchNum > 2100) {
+        showBanner("error", "Batch Year must be an integer between 2000 and 2100.");
+        return;
+      }
+    }
+    if (dbTable === "LateEntry") {
+      const minsNum = Number(dbEditDraft.minutesLate ?? row.minutesLate);
+      if (!Number.isInteger(minsNum) || minsNum < 0 || minsNum > 1440) {
+        showBanner("error", "Minutes Late must be an integer between 0 and 1440.");
+        return;
+      }
+    }
+
+    const draftSnapshot = { ...dbEditDraft };
+    const tableSnapshot = dbTable;
+
     setConfirmState({
-      title: `Update ${dbTable} Record`,
-      description: `Apply edits to this ${dbTable} record? This change is logged in the Audit Trail.`,
+      title: `Update ${tableSnapshot} Record`,
+      description: `Apply edits to this ${tableSnapshot} record? This change is logged in the Audit Trail.`,
       confirmLabel: "Save Record",
       onConfirm: async () => {
-        const payload = { ...row, ...dbEditDraft };
-        const res = await fetch("/api/admin/db", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ table: dbTable, payload }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showBanner("error", data.error || "Update failed");
-          return;
+        try {
+          const payload: Record<string, unknown> = { ...row, ...draftSnapshot };
+          if (tableSnapshot === "Department" && payload.isActive !== undefined) {
+            payload.isActive = payload.isActive === "true" || payload.isActive === true;
+          }
+          await apiFetch("/api/admin/db", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ table: tableSnapshot, payload }),
+            timeoutMs: 12000,
+          });
+          showBanner("success", `Updated ${tableSnapshot} record.`);
+          setDbEditIndex(null);
+          await executeDbQuery({ table: tableSnapshot });
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Update failed."
+          );
         }
-        showBanner("success", `Updated ${dbTable} record.`);
-        setDbEditIndex(null);
-        await runDbFilterQuery();
-        await loadPanelData();
       },
     });
   };
@@ -629,30 +856,35 @@ export function AdminPanelView({
     if (row.department) key.department = String(row.department);
     if (row.code) key.code = String(row.code);
 
+    const tableSnapshot = dbTable;
     setConfirmState({
-      title: `Delete ${dbTable} Record`,
-      description: `Permanently delete this record from ${dbTable}? This cannot be undone.`,
+      title: `Delete ${tableSnapshot} Record`,
+      description: `Permanently delete this record from ${tableSnapshot}? This cannot be undone.`,
       confirmLabel: "Yes, Delete",
       destructive: true,
       onConfirm: async () => {
-        const res = await fetch("/api/admin/db", {
-          method: "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ table: dbTable, key }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showBanner("error", data.error || "Delete failed");
-          return;
+        try {
+          await apiFetch("/api/admin/db", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ table: tableSnapshot, key }),
+            timeoutMs: 12000,
+          });
+          showBanner("success", `Deleted record from ${tableSnapshot}.`);
+          await executeDbQuery({ table: tableSnapshot });
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Delete failed."
+          );
         }
-        showBanner("success", `Deleted record from ${dbTable}.`);
-        await runDbFilterQuery();
-        await loadPanelData();
       },
     });
   };
 
-  // Tab 4: Settings & Passed-Out Batches
+  // Tab 5: Settings & Passed-Out Batches
   const handleAddDeptRow = () => {
     const code = newCodeInput.trim();
     const name = newDeptNameInput.trim().toUpperCase();
@@ -663,44 +895,69 @@ export function AdminPanelView({
       );
       return;
     }
-    if (deptRows.some((r) => r.code === code)) {
+    if (deptRows.some((r) => r.code.trim() === code)) {
       showBanner("error", `Department code ${code} already exists.`);
       return;
     }
-    setDeptRows((prev) => [...prev, { code, name }]);
+    setDeptRows((prev) => [...prev, { uid: nextDeptUid(), code, name }]);
     setNewCodeInput("");
     setNewDeptNameInput("");
   };
 
   const requestSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
-    if (Object.keys(activeDeptMap).length === 0) {
+    const seenCodes = new Set<string>();
+    const mapToSave: Record<string, string> = {};
+    for (const row of deptRows) {
+      const code = row.code.trim();
+      const name = row.name.trim().toUpperCase();
+      if (!code && !name) continue;
+      if (!/^\d{3}$/.test(code) || !name) {
+        showBanner("error", "All department rows must have a 3-digit code and name.");
+        return;
+      }
+      if (seenCodes.has(code)) {
+        showBanner("error", `Duplicate department code "${code}" found.`);
+        return;
+      }
+      seenCodes.add(code);
+      mapToSave[code] = name;
+    }
+
+    if (Object.keys(mapToSave).length === 0) {
       showBanner("error", "Add at least one department mapping.");
       return;
     }
+
+    const cleanName = collegeName.trim();
+    const cleanCutoff = cutoffTime;
     setConfirmState({
       title: "Confirm College Settings Update",
-      description: `Save cutoff time (${cutoffTime}), college name ("${collegeName.trim()}"), and ${
-        Object.keys(activeDeptMap).length
+      description: `Save cutoff time (${cleanCutoff}), college name ("${cleanName}"), and ${
+        Object.keys(mapToSave).length
       } department mappings?`,
       confirmLabel: "Save Settings",
       onConfirm: async () => {
-        const res = await fetch("/api/admin/settings", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            collegeName: collegeName.trim(),
-            cutoffTime,
-            deptMapJson: activeDeptMap,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showBanner("error", data.error || "Failed to save settings");
-          return;
+        try {
+          await apiFetch("/api/admin/settings", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              collegeName: cleanName,
+              cutoffTime: cleanCutoff,
+              deptMapJson: mapToSave,
+            }),
+            timeoutMs: 12000,
+          });
+          showBanner("success", "College settings & department codes saved.");
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Failed to save settings."
+          );
         }
-        showBanner("success", "College settings & department codes saved.");
-        await loadPanelData();
       },
     });
   };
@@ -711,20 +968,27 @@ export function AdminPanelView({
       description: `Move all ${b.count} active student(s) from the ${b.batchYear} batch into the GraduatedStudent archive table?`,
       confirmLabel: "Archive Passed-Out Batch",
       onConfirm: async () => {
-        const res = await fetch("/api/admin/students/archive-batch", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ batchYear: b.batchYear }),
-        });
-        const data = await res.json();
-        if (res.ok) {
+        try {
+          const data = await apiFetch<{ archivedCount?: number }>(
+            "/api/admin/students/archive-batch",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ batchYear: b.batchYear }),
+              timeoutMs: 25000,
+            }
+          );
           showBanner(
             "success",
             `Archived ${data.archivedCount ?? 0} passed-out students from ${b.batchYear} batch.`
           );
-          await loadPanelData();
-        } else {
-          showBanner("error", data.error || "Archive failed");
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Archive failed."
+          );
         }
       },
     });
@@ -736,20 +1000,27 @@ export function AdminPanelView({
       description: `Restore ${b.count} student(s) from ${b.batchYear} back into the active Student table?`,
       confirmLabel: "Restore Batch",
       onConfirm: async () => {
-        const res = await fetch("/api/admin/students/restore-batch", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ batchYear: b.batchYear }),
-        });
-        const data = await res.json();
-        if (res.ok) {
+        try {
+          const data = await apiFetch<{ restoredCount?: number }>(
+            "/api/admin/students/restore-batch",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ batchYear: b.batchYear }),
+              timeoutMs: 25000,
+            }
+          );
           showBanner(
             "success",
             `Restored ${data.restoredCount ?? 0} students from ${b.batchYear} batch.`
           );
-          await loadPanelData();
-        } else {
-          showBanner("error", data.error || "Restore failed");
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Restore failed."
+          );
         }
       },
     });
@@ -763,16 +1034,22 @@ export function AdminPanelView({
       confirmLabel: "Yes, Purge Old Records",
       destructive: true,
       onConfirm: async () => {
-        const res = await fetch("/api/admin/settings", { method: "DELETE" });
-        const data = await res.json();
-        if (res.ok) {
+        try {
+          const data = await apiFetch<{ deletedCount?: number }>(
+            "/api/admin/settings",
+            { method: "DELETE", timeoutMs: 20000 }
+          );
           showBanner(
             "success",
             `Purged ${data.deletedCount ?? 0} records older than 1 year.`
           );
-          await loadPanelData();
-        } else {
-          showBanner("error", data.error || "Purge failed");
+          await loadPanelData(true);
+        } catch (err) {
+          if (err instanceof ApiFetchError && err.redirected) return;
+          showBanner(
+            "error",
+            err instanceof Error ? err.message : "Purge failed."
+          );
         }
       },
     });
@@ -806,16 +1083,18 @@ export function AdminPanelView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => loadPanelData()}
+            onClick={() => void loadPanelData(false)}
             className="btn-white inline-flex h-8 items-center gap-1.5 px-3 text-xs"
             title="Refresh data"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${panelRefreshing ? "animate-spin" : ""}`}
+            />
             <span className="hidden sm:inline">Refresh</span>
           </button>
           {studentCount !== null && (
             <span className="rounded-full border border-[#E5E7EB] bg-white px-3 py-1 text-xs font-mono font-medium text-[#09090B]">
-              {studentCount} Active Students
+              {studentCount.toLocaleString()} Active Students
             </span>
           )}
         </div>
@@ -838,7 +1117,6 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Tabs */}
       <div className="bw-card grid w-full grid-cols-2 gap-1 p-1 sm:inline-flex sm:w-auto">
         {[
           { id: "students" as const, icon: Upload, label: "Student Upload" },
@@ -867,7 +1145,6 @@ export function AdminPanelView({
         ))}
       </div>
 
-      {/* Tab 1: Bulk Student Upload */}
       {activeTab === "students" && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -881,7 +1158,7 @@ export function AdminPanelView({
                     Copy &amp; Paste from Excel (Name &amp; Register No)
                   </h2>
                   <p className="text-xs text-[#3F3F46]">
-                    Select your 2 columns in Excel/Sheets and paste below
+                    Supports 2 or more columns (ignores serial numbers &amp; headers automatically)
                   </p>
                 </div>
               </div>
@@ -936,12 +1213,16 @@ export function AdminPanelView({
               <label className="btn-white mt-4 inline-flex h-10 cursor-pointer items-center px-4 text-xs">
                 <span>Choose CSV File</span>
                 <input
+                  ref={csvFileInputRef}
                   type="file"
                   accept=".csv,text/csv"
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     if (file) handleCsvFile(file);
+                    if (csvFileInputRef.current) {
+                      csvFileInputRef.current.value = "";
+                    }
                   }}
                 />
               </label>
@@ -956,12 +1237,15 @@ export function AdminPanelView({
                     Preview (First 5 of {parsedRows.length} rows)
                   </h2>
                   <p className="text-xs text-[#3F3F46]">
-                    Department &amp; Batch Year auto-detected
+                    {importProgress
+                      ? `Uploading ${importProgress.done} / ${importProgress.total} students...`
+                      : "Department & Batch Year auto-detected (chunked 500/batch)"}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={Boolean(importProgress)}
                     onClick={() => setParsedRows([])}
                     className="btn-white h-9 px-3 text-xs"
                   >
@@ -969,10 +1253,13 @@ export function AdminPanelView({
                   </button>
                   <button
                     type="button"
+                    disabled={Boolean(importProgress)}
                     onClick={requestImportStudents}
                     className="btn-black h-9 px-4 text-xs"
                   >
-                    Import {parsedRows.length} to Database
+                    {importProgress
+                      ? `Importing (${importProgress.done}/${importProgress.total})...`
+                      : `Import ${parsedRows.length} to Database`}
                   </button>
                 </div>
               </div>
@@ -989,7 +1276,7 @@ export function AdminPanelView({
                   </thead>
                   <tbody className="divide-y divide-[#E5E7EB]">
                     {parsedRows.slice(0, 5).map((r) => (
-                      <tr key={r.regNo}>
+                      <tr key={`${r.regNo}:${r.department}`}>
                         <td className="px-4 py-2.5 font-mono font-medium text-[#09090B]">
                           {r.regNo}
                         </td>
@@ -1008,7 +1295,6 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Tab 2: User & Role Management */}
       {activeTab === "users" && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <form
@@ -1185,7 +1471,6 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Tab 3: Logged-In Devices & Remote Session Revocation */}
       {activeTab === "sessions" && (
         <div className="bw-card overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] px-4 py-3.5">
@@ -1217,7 +1502,7 @@ export function AdminPanelView({
                   <th className="px-4 py-3 font-medium">Account</th>
                   <th className="px-4 py-3 font-medium">Device / Browser</th>
                   <th className="px-4 py-3 font-medium">IP Address</th>
-                  <th className="px-4 py-3 font-medium">Last Active</th>
+                  <th className="px-4 py-3 font-medium">Last Active (IST)</th>
                   <th className="px-4 py-3 font-medium text-right">
                     Access Key
                   </th>
@@ -1266,7 +1551,7 @@ export function AdminPanelView({
                           {s.ipAddress}
                         </td>
                         <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
-                          {new Date(s.lastSeenAt).toLocaleString()}
+                          {formatISTDateTime(s.lastSeenAt)}
                         </td>
                         <td className="whitespace-nowrap px-4 py-3 text-right">
                           {s.isCurrent ? (
@@ -1294,7 +1579,6 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Tab 4: Database Explorer (Contextual Full DB Control) */}
       {activeTab === "database" && (
         <div className="space-y-4">
           <form onSubmit={runDbFilterQuery} className="bw-card p-4 space-y-3">
@@ -1376,6 +1660,8 @@ export function AdminPanelView({
                   </label>
                   <input
                     type="number"
+                    min={2000}
+                    max={2100}
                     value={dbBatch}
                     onChange={(e) => setDbBatch(e.target.value)}
                     placeholder="e.g. 2024"
@@ -1442,6 +1728,11 @@ export function AdminPanelView({
             {dbError && (
               <p className="text-xs font-medium text-amber-700">{dbError}</p>
             )}
+            {dbHasMore && (
+              <p className="text-xs font-medium text-amber-800">
+                Showing the first {dbRows.length} matching records. Additional rows exist — narrow your filters to see specific entries.
+              </p>
+            )}
           </form>
 
           <div className="bw-card overflow-hidden">
@@ -1458,11 +1749,9 @@ export function AdminPanelView({
                             {col}
                           </th>
                         ))}
-                        {(canEditDbTable || canDeleteDbTable) && (
-                          <th className="px-4 py-3 font-medium text-right">
-                            Actions
-                          </th>
-                        )}
+                        <th className="px-4 py-3 font-medium text-right">
+                          Actions
+                        </th>
                       </>
                     )}
                   </tr>
@@ -1470,7 +1759,10 @@ export function AdminPanelView({
                 <tbody className="divide-y divide-[#E5E7EB]">
                   {dbRows.length === 0 ? (
                     <tr>
-                      <td className="px-4 py-10 text-center text-xs text-[#3F3F46]">
+                      <td
+                        colSpan={Math.max(1, dbColumns.length + 1)}
+                        className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      >
                         {dbTable === "Student" ||
                         dbTable === "GraduatedStudent"
                           ? "Select filters above and click \"Query Records\" to view rows."
@@ -1480,6 +1772,10 @@ export function AdminPanelView({
                   ) : (
                     dbRows.map((row, idx) => {
                       const isEditing = dbEditIndex === idx;
+                      const isOwnUserRow =
+                        dbTable === "User" &&
+                        String(row.username || "") === currentUsername;
+
                       return (
                         <tr key={idx} className="hover:bg-[#FAFAFA]">
                           {dbColumns.map((col) => {
@@ -1492,7 +1788,17 @@ export function AdminPanelView({
                                   (col === "studentName" ||
                                     col === "department" ||
                                     col === "minutesLate")) ||
-                                (dbTable === "Department" && col === "name"));
+                                (dbTable === "Department" &&
+                                  (col === "name" || col === "isActive")));
+
+                            const isNumericCol =
+                              col === "batchYear" || col === "minutesLate";
+                            const isTimeCol =
+                              col === "timestamp" ||
+                              col === "createdAt" ||
+                              col === "updatedAt" ||
+                              col === "expiresAt" ||
+                              col === "lastSeenAt";
 
                             return (
                               <td
@@ -1500,23 +1806,56 @@ export function AdminPanelView({
                                 className="max-w-[260px] truncate px-4 py-2.5 font-mono text-xs"
                               >
                                 {editableField ? (
-                                  <input
-                                    type="text"
-                                    value={dbEditDraft[col] ?? ""}
-                                    onChange={(e) =>
-                                      setDbEditDraft((prev) => ({
-                                        ...prev,
-                                        [col]: e.target.value,
-                                      }))
-                                    }
-                                    className="bw-input h-7 w-full px-2 text-xs"
-                                  />
+                                  dbTable === "Department" &&
+                                  col === "isActive" ? (
+                                    <select
+                                      value={dbEditDraft[col] ?? "true"}
+                                      onChange={(e) =>
+                                        setDbEditDraft((prev) => ({
+                                          ...prev,
+                                          [col]: e.target.value,
+                                        }))
+                                      }
+                                      className="bw-input h-7 w-full px-2 text-xs"
+                                    >
+                                      <option value="true">true</option>
+                                      <option value="false">false</option>
+                                    </select>
+                                  ) : (
+                                    <input
+                                      type={isNumericCol ? "number" : "text"}
+                                      min={
+                                        col === "batchYear"
+                                          ? 2000
+                                          : col === "minutesLate"
+                                          ? 0
+                                          : undefined
+                                      }
+                                      max={
+                                        col === "batchYear"
+                                          ? 2100
+                                          : col === "minutesLate"
+                                          ? 1440
+                                          : undefined
+                                      }
+                                      value={dbEditDraft[col] ?? ""}
+                                      onChange={(e) =>
+                                        setDbEditDraft((prev) => ({
+                                          ...prev,
+                                          [col]: e.target.value,
+                                        }))
+                                      }
+                                      className="bw-input h-7 w-full px-2 text-xs"
+                                    />
+                                  )
                                 ) : col === "minutesLate" &&
                                   typeof val === "number" ? (
                                   formatLateDuration(val)
                                 ) : col === "entryReason" &&
                                   typeof val === "string" ? (
                                   formatEntryReason(val)
+                                ) : isTimeCol && val ? (
+                                  formatISTDateTime(val)
                                 ) : typeof val === "object" && val !== null ? (
                                   JSON.stringify(val)
                                 ) : (
@@ -1525,58 +1864,66 @@ export function AdminPanelView({
                               </td>
                             );
                           })}
-                          {(canEditDbTable || canDeleteDbTable) && (
-                            <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                              {isEditing ? (
-                                <div className="inline-flex items-center gap-1">
+                          <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                            {isEditing ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => requestDbSaveEdit(row)}
+                                  className="btn-black inline-flex h-7 w-7 items-center justify-center"
+                                  title="Save row"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDbEditIndex(null)}
+                                  className="btn-white inline-flex h-7 w-7 items-center justify-center"
+                                  title="Cancel edit"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectRow(row)}
+                                  className="text-[#3F3F46] hover:text-[#09090B]"
+                                  title="View full row details"
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                </button>
+                                {canEditDbTable && (
                                   <button
                                     type="button"
-                                    onClick={() => requestDbSaveEdit(row)}
-                                    className="btn-black inline-flex h-7 w-7 items-center justify-center"
+                                    onClick={() => {
+                                      setDbEditIndex(idx);
+                                      const draft: Record<string, string> = {};
+                                      for (const k of dbColumns) {
+                                        draft[k] = String(row[k] ?? "");
+                                      }
+                                      setDbEditDraft(draft);
+                                    }}
+                                    className="text-[#3F3F46] hover:text-[#09090B]"
+                                    title="Edit row"
                                   >
-                                    <Check className="h-3.5 w-3.5" />
+                                    <Pencil className="h-3.5 w-3.5" />
                                   </button>
+                                )}
+                                {canDeleteDbTable && !isOwnUserRow && (
                                   <button
                                     type="button"
-                                    onClick={() => setDbEditIndex(null)}
-                                    className="btn-white inline-flex h-7 w-7 items-center justify-center"
+                                    onClick={() => requestDbDelete(row)}
+                                    className="text-red-500 hover:text-red-700"
+                                    title="Delete row"
                                   >
-                                    <X className="h-3.5 w-3.5" />
+                                    <Trash2 className="h-3.5 w-3.5" />
                                   </button>
-                                </div>
-                              ) : (
-                                <div className="inline-flex items-center gap-2">
-                                  {canEditDbTable && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setDbEditIndex(idx);
-                                        const draft: Record<string, string> = {};
-                                        for (const k of dbColumns) {
-                                          draft[k] = String(row[k] ?? "");
-                                        }
-                                        setDbEditDraft(draft);
-                                      }}
-                                      className="text-[#3F3F46] hover:text-[#09090B]"
-                                      title="Edit row"
-                                    >
-                                      <Pencil className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
-                                  {canDeleteDbTable && (
-                                    <button
-                                      type="button"
-                                      onClick={() => requestDbDelete(row)}
-                                      className="text-red-500 hover:text-red-700"
-                                      title="Delete row"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </td>
-                          )}
+                                )}
+                              </div>
+                            )}
+                          </td>
                         </tr>
                       );
                     })
@@ -1588,7 +1935,6 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Tab 4: Settings, Passed-Out Students & Audit Log */}
       {activeTab === "settings" && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -1647,7 +1993,7 @@ export function AdminPanelView({
 
                   {deptRows.map((row, idx) => (
                     <div
-                      key={row.code}
+                      key={row.uid}
                       className="grid grid-cols-12 items-center gap-2 px-3 py-2 bg-white"
                     >
                       <input
@@ -1728,7 +2074,6 @@ export function AdminPanelView({
               </button>
             </form>
 
-            {/* Simpler Passed-Out Students Management + Purge */}
             <div className="lg:col-span-5 space-y-4">
               <div className="bw-card p-5 space-y-3">
                 <div className="flex items-center gap-2">
@@ -1828,7 +2173,6 @@ export function AdminPanelView({
             </div>
           </div>
 
-          {/* Clear Human-Readable Audit Trail */}
           <div className="bw-card overflow-hidden">
             <div className="border-b border-[#E5E7EB] px-4 py-3">
               <h2 className="text-sm font-semibold text-[#09090B]">
@@ -1842,7 +2186,9 @@ export function AdminPanelView({
                     <th className="px-4 py-2.5 font-medium">Actor</th>
                     <th className="px-4 py-2.5 font-medium">Action</th>
                     <th className="px-4 py-2.5 font-medium">What Happened</th>
-                    <th className="px-4 py-2.5 font-medium text-right">Time</th>
+                    <th className="px-4 py-2.5 font-medium text-right">
+                      Time (IST)
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E5E7EB]">
@@ -1871,13 +2217,60 @@ export function AdminPanelView({
                             }`}
                         </td>
                         <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#3F3F46]">
-                          {new Date(log.createdAt).toLocaleString()}
+                          {formatISTDateTime(log.createdAt)}
                         </td>
                       </tr>
                     ))
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {inspectRow && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInspectRow(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="bw-card w-full max-w-lg p-5 space-y-3 shadow-lg max-h-[85vh] flex flex-col"
+          >
+            <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-3">
+              <h3 className="text-sm font-semibold text-[#09090B]">
+                {dbTable} Record Details
+              </h3>
+              <button
+                type="button"
+                onClick={() => setInspectRow(null)}
+                className="rounded p-1 text-[#3F3F46] hover:bg-[#FAFAFA]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="overflow-y-auto space-y-2.5 pr-1">
+              {Object.entries(inspectRow)
+                .filter(([k]) => k !== "passwordHash")
+                .map(([key, val]) => (
+                  <div
+                    key={key}
+                    className="rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-2.5"
+                  >
+                    <span className="block text-[11px] font-medium text-[#3F3F46]">
+                      {key}
+                    </span>
+                    <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-[#09090B]">
+                      {typeof val === "object" && val !== null
+                        ? JSON.stringify(val, null, 2)
+                        : String(val ?? "—")}
+                    </pre>
+                  </div>
+                ))}
             </div>
           </div>
         </div>
@@ -1890,15 +2283,19 @@ export function AdminPanelView({
         confirmLabel={confirmState?.confirmLabel}
         destructive={confirmState?.destructive}
         loading={confirmBusy}
-        onCancel={() => setConfirmState(null)}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
         onConfirm={async () => {
           if (!confirmState) return;
           setConfirmBusy(true);
           try {
             await confirmState.onConfirm();
           } finally {
-            setConfirmBusy(false);
-            setConfirmState(null);
+            if (mountedRef.current) {
+              setConfirmBusy(false);
+              setConfirmState(null);
+            }
           }
         }}
       />

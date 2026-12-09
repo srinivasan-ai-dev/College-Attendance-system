@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { get, set } from "idb-keyval";
 import {
   Camera,
@@ -30,6 +30,7 @@ import {
   getISTParts,
   parseRegisterNumber,
 } from "@backend/shared/auParser";
+import { ApiFetchError, apiFetch } from "@/lib/apiClient";
 import { downloadCsv, excelText } from "@/lib/csvExport";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 
@@ -89,6 +90,32 @@ function notifyAttendanceSync() {
   }
 }
 
+function mergeEntriesWithQueue(
+  serverEntries: TodayEntry[],
+  queue: QueuedEntry[],
+  dateKey: string,
+  username: string
+): TodayEntry[] {
+  const byReg = new Map<string, TodayEntry>();
+  for (const entry of serverEntries) {
+    if (entry.dateKey === dateKey) {
+      byReg.set(entry.regNo, entry);
+    }
+  }
+  for (const q of queue) {
+    if (q.dateKey === dateKey && !byReg.has(q.regNo)) {
+      byReg.set(q.regNo, {
+        id: `offline-${q.regNo}-${q.dateKey}`,
+        ...q,
+        recordedBy: username,
+      });
+    }
+  }
+  return Array.from(byReg.values()).sort(
+    (a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)
+  );
+}
+
 let sharedAudioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
@@ -109,13 +136,12 @@ function getAudioContext(): AudioContext | null {
 }
 
 function playBeepAndBuzz(type: "success" | "duplicate" | "error") {
-  // Haptic vibration feedback (mobile)
   try {
     if (typeof navigator !== "undefined" && "vibrate" in navigator) {
       if (type === "success") {
-        navigator.vibrate(80); // Crisp short buzz on scan
+        navigator.vibrate(80);
       } else if (type === "duplicate") {
-        navigator.vibrate([260, 80, 260]); // Longer distinct buzz when already logged
+        navigator.vibrate([260, 80, 260]);
       } else {
         navigator.vibrate(320);
       }
@@ -124,7 +150,6 @@ function playBeepAndBuzz(type: "success" | "duplicate" | "error") {
     // Ignore vibration errors
   }
 
-  // Loud, clear Web Audio beep
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -171,6 +196,45 @@ function playBeepAndBuzz(type: "success" | "duplicate" | "error") {
   }
 }
 
+const IstClock = memo(function IstClock({
+  initialDateKey,
+  onDateChange,
+}: {
+  initialDateKey: string;
+  onDateChange: (nextDateKey: string) => void;
+}) {
+  const [clockText, setClockText] = useState("");
+  const currentKeyRef = useRef(initialDateKey);
+
+  useEffect(() => {
+    currentKeyRef.current = initialDateKey;
+  }, [initialDateKey]);
+
+  useEffect(() => {
+    const formatter = new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+    });
+    const tick = () => {
+      const now = new Date();
+      setClockText(formatter.format(now));
+      const key = getISTParts(now).dateKey;
+      if (key !== currentKeyRef.current) {
+        currentKeyRef.current = key;
+        onDateChange(key);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [onDateChange]);
+
+  return <span>{clockText || "--:--:--"} IST</span>;
+});
+
 export function ScannerView({
   cacheScope,
   username,
@@ -181,7 +245,8 @@ export function ScannerView({
   const idbStudentsKey = `gatepass_students_${cacheScope}_v3`;
   const idbQueueKey = `gatepass_offline_queue_${cacheScope}_v3`;
   const idbConfigKey = `gatepass_config_${cacheScope}_v3`;
-  const [istClock, setIstClock] = useState("");
+  const idbTodayKey = `gatepass_today_${cacheScope}_v3`;
+
   const [todayDateKey, setTodayDateKey] = useState(initialTodayKey);
   const [cutoffTime, setCutoffTime] = useState(initialCutoff);
   const [deptMap, setDeptMap] = useState<Record<string, string>>(initialDeptMap);
@@ -194,6 +259,7 @@ export function ScannerView({
   const [byRegNo, setByRegNo] = useState<Record<string, CachedStudent>>({});
 
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
   const [cameraError, setCameraError] = useState("");
   const [cameras, setCameras] = useState<Array<{ id: string; label: string }>>(
     []
@@ -214,10 +280,24 @@ export function ScannerView({
   const [confirmReasonEntry, setConfirmReasonEntry] =
     useState<TodayEntry | null>(null);
   const [reasonBusy, setReasonBusy] = useState(false);
-  const entriesEpochRef = useRef(0);
   const [toast, setToast] = useState<ToastState | null>(null);
 
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const entriesRef = useRef<TodayEntry[]>([]);
+  entriesRef.current = entries;
+  const entriesEpochRef = useRef(0);
+  const todayDateKeyRef = useRef(todayDateKey);
+  todayDateKeyRef.current = todayDateKey;
+
+  const isSyncingRef = useRef(false);
+  const syncBackoffMsRef = useRef(0);
+  const nextSyncAllowedAtRef = useRef(0);
+  const idbMutexRef = useRef<Promise<void>>(Promise.resolve());
+  const inFlightRegNosRef = useRef<Set<string>>(new Set());
+
+  const toastTimerRef = useRef<number | null>(null);
+  const inspectTimerRef = useRef<number | null>(null);
+  const cameraStartSeqRef = useRef(0);
   const lastScanRef = useRef<{ value: string; time: number }>({
     value: "",
     time: 0,
@@ -230,6 +310,15 @@ export function ScannerView({
     clear: () => void;
   } | null>(null);
 
+  const withQueueLock = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    const run = idbMutexRef.current.then(fn, fn);
+    idbMutexRef.current = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }, []);
+
   const getActiveVideoTrack = (): MediaStreamTrack | null => {
     const videoEl = document.querySelector(
       "#qr-reader-viewport video"
@@ -239,6 +328,11 @@ export function ScannerView({
   };
 
   const safelyStopScanner = useCallback(async () => {
+    if (inspectTimerRef.current !== null) {
+      window.clearTimeout(inspectTimerRef.current);
+      inspectTimerRef.current = null;
+    }
+
     const track = getActiveVideoTrack();
     if (track) {
       try {
@@ -251,26 +345,23 @@ export function ScannerView({
     }
 
     const instance = scannerRef.current;
-    if (!instance) {
-      isScanningRef.current = false;
-      setCameraActive(false);
-      setTorchOn(false);
-      setTorchSupported(false);
-      setZoomRange(null);
-      return;
+    scannerRef.current = null;
+
+    if (instance) {
+      try {
+        if (isScanningRef.current || instance.isScanning) {
+          await Promise.resolve(instance.stop()).catch(() => {});
+        }
+        instance.clear();
+      } catch {
+        // Safe guard
+      }
     }
 
-    try {
-      if (isScanningRef.current || instance.isScanning) {
-        await Promise.resolve(instance.stop()).catch(() => {});
-      }
-      instance.clear();
-    } catch {
-      // Safe guard
-    } finally {
-      scannerRef.current = null;
-      isScanningRef.current = false;
+    isScanningRef.current = false;
+    if (mountedRef.current) {
       setCameraActive(false);
+      setCameraStarting(false);
       setTorchOn(false);
       setTorchSupported(false);
       setZoomRange(null);
@@ -280,14 +371,223 @@ export function ScannerView({
 
   const showToast = useCallback(
     (next: ToastState, options?: { silentAudio?: boolean }) => {
+      if (!mountedRef.current) return;
       setToast(next);
       if (!options?.silentAudio) {
         playBeepAndBuzz(next.type);
       }
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = setTimeout(() => setToast(null), 3000);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setToast(null);
+      }, 3200);
     },
     []
+  );
+
+  const handleDateRollover = useCallback(
+    async (nextDateKey: string) => {
+      entriesEpochRef.current += 1;
+      setTodayDateKey(nextDateKey);
+      const queue = await withQueueLock(async () => {
+        return (await get<QueuedEntry[]>(idbQueueKey)) || [];
+      }).catch(() => [] as QueuedEntry[]);
+      if (!mountedRef.current) return;
+      setEntries(mergeEntriesWithQueue([], queue, nextDateKey, username));
+    },
+    [idbQueueKey, username, withQueueLock]
+  );
+
+  const refreshTodayEntries = useCallback(async () => {
+    if (!navigator.onLine) return;
+    const epochBefore = entriesEpochRef.current;
+    const activeKey = getISTParts(new Date()).dateKey;
+    try {
+      const todayData = await apiFetch<{ entries?: TodayEntry[] }>(
+        "/api/attendance?range=today",
+        { timeoutMs: 8000 }
+      );
+      const queue = await withQueueLock(async () => {
+        return (await get<QueuedEntry[]>(idbQueueKey)) || [];
+      }).catch(() => [] as QueuedEntry[]);
+      const serverEntries = todayData.entries || [];
+      await set(idbTodayKey, { dateKey: activeKey, entries: serverEntries }).catch(
+        () => {}
+      );
+      if (mountedRef.current && entriesEpochRef.current === epochBefore) {
+        setEntries(mergeEntriesWithQueue(serverEntries, queue, activeKey, username));
+      }
+    } catch {
+      // Offline / transient network errors keep cached entries visible
+    }
+  }, [idbQueueKey, idbTodayKey, username, withQueueLock]);
+
+  const loadCacheAndToday = useCallback(async () => {
+    const activeKey = getISTParts(new Date()).dateKey;
+    let initialQueue: QueuedEntry[] = [];
+    let cachedTodayServer: TodayEntry[] = [];
+
+    try {
+      const cached = await get<Record<string, CachedStudent>>(idbStudentsKey);
+      if (cached && mountedRef.current) setByRegNo(cached);
+
+      initialQueue = await withQueueLock(async () => {
+        return (await get<QueuedEntry[]>(idbQueueKey)) || [];
+      });
+      if (mountedRef.current) setQueuedCount(initialQueue.length);
+
+      const storedToday = await get<{
+        dateKey?: string;
+        entries?: TodayEntry[];
+      }>(idbTodayKey);
+      if (storedToday?.dateKey === activeKey && Array.isArray(storedToday.entries)) {
+        cachedTodayServer = storedToday.entries;
+      }
+
+      if (mountedRef.current) {
+        setTodayDateKey(activeKey);
+        setEntries(
+          mergeEntriesWithQueue(cachedTodayServer, initialQueue, activeKey, username)
+        );
+      }
+
+      const cfg = await get<{
+        cutoffTime: string;
+        deptMap: Record<string, string>;
+      }>(idbConfigKey);
+      if (cfg && mountedRef.current) {
+        setCutoffTime(cfg.cutoffTime);
+        setDeptMap(cfg.deptMap);
+      }
+    } catch {
+      // Ignore IDB errors
+    }
+
+    if (!navigator.onLine) return;
+
+    const epochBefore = entriesEpochRef.current;
+    try {
+      const [cacheData, todayData] = await Promise.all([
+        apiFetch<{
+          students?: Record<string, CachedStudent>;
+          cutoffTime?: string;
+          deptMap?: Record<string, string>;
+        }>("/api/students/cache", { timeoutMs: 12000 }),
+        apiFetch<{ entries?: TodayEntry[] }>("/api/attendance?range=today", {
+          timeoutMs: 8000,
+        }),
+      ]);
+
+      const map: Record<string, CachedStudent> = cacheData.students || {};
+      if (mountedRef.current) {
+        setByRegNo(map);
+        if (cacheData.cutoffTime) setCutoffTime(cacheData.cutoffTime);
+        if (cacheData.deptMap) setDeptMap(cacheData.deptMap);
+      }
+      await set(idbStudentsKey, map).catch(() => {});
+      await set(idbConfigKey, {
+        cutoffTime: cacheData.cutoffTime || initialCutoff,
+        deptMap: cacheData.deptMap || initialDeptMap,
+      }).catch(() => {});
+
+      const latestQueue = await withQueueLock(async () => {
+        return (await get<QueuedEntry[]>(idbQueueKey)) || [];
+      }).catch(() => initialQueue);
+      const serverEntries = todayData.entries || [];
+      await set(idbTodayKey, { dateKey: activeKey, entries: serverEntries }).catch(
+        () => {}
+      );
+
+      if (mountedRef.current && entriesEpochRef.current === epochBefore) {
+        setEntries(
+          mergeEntriesWithQueue(serverEntries, latestQueue, activeKey, username)
+        );
+      }
+    } catch {
+      // Offline fallback active
+    }
+  }, [
+    idbConfigKey,
+    idbQueueKey,
+    idbStudentsKey,
+    idbTodayKey,
+    initialCutoff,
+    initialDeptMap,
+    username,
+    withQueueLock,
+  ]);
+
+  const flushOfflineQueue = useCallback(
+    async (force = false) => {
+      if (!navigator.onLine || isSyncingRef.current) return;
+      if (!force && Date.now() < nextSyncAllowedAtRef.current) return;
+
+      const snapshot = await withQueueLock(async () => {
+        return (await get<QueuedEntry[]>(idbQueueKey)) || [];
+      }).catch(() => [] as QueuedEntry[]);
+
+      if (snapshot.length === 0) {
+        if (mountedRef.current) setQueuedCount(0);
+        return;
+      }
+
+      isSyncingRef.current = true;
+      if (mountedRef.current) setIsSyncing(true);
+
+      let didSync = false;
+      try {
+        // Upload in safe <=500 batches matching backend API limits
+        for (let offset = 0; offset < snapshot.length; offset += 500) {
+          const batch = snapshot.slice(offset, offset + 500);
+          await apiFetch("/api/attendance/sync", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ entries: batch }),
+            timeoutMs: 15000,
+          });
+
+          const sentKeys = new Set(
+            batch.map((q) => `${q.regNo}:${q.dateKey}`)
+          );
+          await withQueueLock(async () => {
+            const latest = (await get<QueuedEntry[]>(idbQueueKey)) || [];
+            const remaining = latest.filter(
+              (q) => !sentKeys.has(`${q.regNo}:${q.dateKey}`)
+            );
+            await set(idbQueueKey, remaining);
+            if (mountedRef.current) setQueuedCount(remaining.length);
+          });
+          didSync = true;
+        }
+
+        syncBackoffMsRef.current = 0;
+        nextSyncAllowedAtRef.current = 0;
+        entriesEpochRef.current += 1;
+        await refreshTodayEntries();
+        notifyAttendanceSync();
+      } catch (err) {
+        if (err instanceof ApiFetchError && err.redirected) {
+          return;
+        }
+        if (err instanceof ApiFetchError && err.status >= 400 && err.status < 500) {
+          // Drop malformed queued items only if explicitly rejected 4xx? Keep safe: retry backoff.
+        }
+        if (didSync) {
+          entriesEpochRef.current += 1;
+          await refreshTodayEntries();
+          notifyAttendanceSync();
+        }
+        syncBackoffMsRef.current = syncBackoffMsRef.current
+          ? Math.min(60000, syncBackoffMsRef.current * 2)
+          : 5000;
+        nextSyncAllowedAtRef.current = Date.now() + syncBackoffMsRef.current;
+      } finally {
+        isSyncingRef.current = false;
+        if (mountedRef.current) setIsSyncing(false);
+      }
+    },
+    [idbQueueKey, refreshTodayEntries, withQueueLock]
   );
 
   useEffect(() => {
@@ -300,136 +600,22 @@ export function ScannerView({
   }, []);
 
   useEffect(() => {
-    const updateClock = () => {
-      const now = new Date();
-      setIstClock(
-        new Intl.DateTimeFormat("en-IN", {
-          timeZone: "Asia/Kolkata",
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-          hour12: true,
-        }).format(now)
-      );
-      const currentKey = getISTParts(now).dateKey;
-      setTodayDateKey((prev) => {
-        if (prev !== currentKey) {
-          setEntries([]);
-          return currentKey;
-        }
-        return prev;
-      });
-    };
-    updateClock();
-    const timer = setInterval(updateClock, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const refreshTodayEntries = useCallback(async () => {
-    if (!navigator.onLine) return;
-    const epochBefore = entriesEpochRef.current;
-    try {
-      const todayRes = await fetch("/api/attendance?range=today", {
-        cache: "no-store",
-      });
-      if (todayRes.ok && entriesEpochRef.current === epochBefore) {
-        const todayData = await todayRes.json();
-        setEntries(todayData.entries || []);
-      }
-    } catch {
-      // Offline fallback active
-    }
-  }, []);
-
-  const loadCacheAndToday = useCallback(async () => {
-    try {
-      const cached = await get<Record<string, CachedStudent>>(idbStudentsKey);
-      if (cached) setByRegNo(cached);
-      const q = (await get<QueuedEntry[]>(idbQueueKey)) || [];
-      setQueuedCount(q.length);
-      const cfg = await get<{
-        cutoffTime: string;
-        deptMap: Record<string, string>;
-      }>(idbConfigKey);
-      if (cfg) {
-        setCutoffTime(cfg.cutoffTime);
-        setDeptMap(cfg.deptMap);
-      }
-    } catch {
-      // Ignore IDB errors
-    }
-
-    if (!navigator.onLine) return;
-
-    const epochBefore = entriesEpochRef.current;
-    try {
-      const [cacheRes, todayRes] = await Promise.all([
-        fetch("/api/students/cache", { cache: "no-store" }),
-        fetch("/api/attendance?range=today", { cache: "no-store" }),
-      ]);
-      if (cacheRes.ok) {
-        const cacheData = await cacheRes.json();
-        const map: Record<string, CachedStudent> = cacheData.students || {};
-        setByRegNo(map);
-        if (cacheData.cutoffTime) setCutoffTime(cacheData.cutoffTime);
-        if (cacheData.deptMap) setDeptMap(cacheData.deptMap);
-        await set(idbStudentsKey, map);
-        await set(idbConfigKey, {
-          cutoffTime: cacheData.cutoffTime || initialCutoff,
-          deptMap: cacheData.deptMap || initialDeptMap,
-        });
-      }
-      if (todayRes.ok && entriesEpochRef.current === epochBefore) {
-        const todayData = await todayRes.json();
-        setEntries(todayData.entries || []);
-      }
-    } catch {
-      // Offline fallback active
-    }
-  }, [idbConfigKey, idbQueueKey, idbStudentsKey, initialCutoff, initialDeptMap]);
-
-  const flushOfflineQueue = useCallback(async () => {
-    if (!navigator.onLine || isSyncing) return;
-    const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
-    if (queue.length === 0) {
-      setQueuedCount(0);
-      return;
-    }
-
-    setIsSyncing(true);
-    try {
-      const res = await fetch("/api/attendance/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ entries: queue }),
-      });
-      if (res.ok) {
-        await set(idbQueueKey, []);
-        setQueuedCount(0);
-        entriesEpochRef.current += 1;
-        await refreshTodayEntries();
-        notifyAttendanceSync();
-      }
-    } finally {
-      setIsSyncing(false);
-    }
-  }, [idbQueueKey, isSyncing, refreshTodayEntries]);
-
-  useEffect(() => {
-    loadCacheAndToday();
+    void loadCacheAndToday();
   }, [loadCacheAndToday]);
 
   useEffect(() => {
     const onOnline = () => {
       setIsOnline(true);
-      flushOfflineQueue();
-      loadCacheAndToday();
+      syncBackoffMsRef.current = 0;
+      nextSyncAllowedAtRef.current = 0;
+      void flushOfflineQueue(true);
+      void loadCacheAndToday();
     };
     const onOffline = () => setIsOnline(false);
     const onVisibility = () => {
       if (document.visibilityState === "visible" && navigator.onLine) {
-        flushOfflineQueue();
-        refreshTodayEntries();
+        void flushOfflineQueue();
+        void refreshTodayEntries();
       }
     };
 
@@ -437,13 +623,12 @@ export function ScannerView({
     window.addEventListener("offline", onOffline);
     document.addEventListener("visibilitychange", onVisibility);
 
-    // Offline queue auto-sync every 5s; lightweight today's list refresh every 10s
-    const syncTimer = setInterval(() => {
-      if (navigator.onLine) flushOfflineQueue();
+    const syncTimer = window.setInterval(() => {
+      if (navigator.onLine) void flushOfflineQueue();
     }, 5000);
-    const refreshTimer = setInterval(() => {
+    const refreshTimer = window.setInterval(() => {
       if (document.visibilityState === "visible" && navigator.onLine) {
-        refreshTodayEntries();
+        void refreshTodayEntries();
       }
     }, 10000);
 
@@ -451,8 +636,8 @@ export function ScannerView({
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       document.removeEventListener("visibilitychange", onVisibility);
-      clearInterval(syncTimer);
-      clearInterval(refreshTimer);
+      window.clearInterval(syncTimer);
+      window.clearInterval(refreshTimer);
     };
   }, [flushOfflineQueue, loadCacheAndToday, refreshTodayEntries]);
 
@@ -466,42 +651,56 @@ export function ScannerView({
       now: Date,
       dateKey: string,
       entryReason: EntryReasonCode
-    ) => {
-      const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
-      const dup = queue.find((q) => q.regNo === regNo && q.dateKey === dateKey);
-      if (dup) {
+    ): Promise<boolean> => {
+      const result = await withQueueLock(async () => {
+        const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
+        const dup = queue.find(
+          (q) => q.regNo === regNo && q.dateKey === dateKey
+        );
+        if (dup) {
+          return { duplicate: dup, nextQueueLength: queue.length };
+        }
+
+        const item: QueuedEntry = {
+          regNo,
+          studentName,
+          department,
+          yearOfStudy,
+          timestamp: now.toISOString(),
+          dateKey,
+          minutesLate,
+          entryReason,
+        };
+        const nextQueue = [...queue, item];
+        await set(idbQueueKey, nextQueue);
+        return { item, nextQueueLength: nextQueue.length };
+      });
+
+      if (result.duplicate) {
         showToast({
           type: "duplicate",
           message: `Already logged today at ${
-            getISTParts(new Date(dup.timestamp)).timeFormatted
+            getISTParts(new Date(result.duplicate.timestamp)).timeFormatted
           }`,
         });
-        return;
+        return false;
       }
 
-      const item: QueuedEntry = {
-        regNo,
-        studentName,
-        department,
-        yearOfStudy,
-        timestamp: now.toISOString(),
-        dateKey,
-        minutesLate,
-        entryReason,
-      };
-      const nextQueue = [...queue, item];
-      await set(idbQueueKey, nextQueue);
-      setQueuedCount(nextQueue.length);
+      if (!result.item || !mountedRef.current) return false;
 
+      setQueuedCount(result.nextQueueLength);
       entriesEpochRef.current += 1;
-      setEntries((prev) => [
-        {
-          id: `offline-${regNo}-${Date.now()}`,
-          ...item,
-          recordedBy: username,
-        },
-        ...prev,
-      ]);
+      const queuedDisplayEntry: TodayEntry = {
+        id: `offline-${regNo}-${dateKey}`,
+        ...result.item,
+        recordedBy: username,
+      };
+      setEntries((prev) => {
+        if (prev.some((e) => e.regNo === regNo && e.dateKey === dateKey)) {
+          return prev;
+        }
+        return [queuedDisplayEntry, ...prev];
+      });
 
       showToast({
         type: "success",
@@ -509,114 +708,141 @@ export function ScannerView({
           yearOfStudy
         )} • ${formatLateDuration(minutesLate)} late (Queued)`,
       });
+      return true;
     },
-    [idbQueueKey, showToast, username]
+    [idbQueueKey, showToast, username, withQueueLock]
   );
 
   const recordByRegNo = useCallback(
-    async (regNo: string, entryReason: EntryReasonCode = "QR_SCAN") => {
-      const now = new Date();
-      const { dateKey } = getISTParts(now);
-
-      const existingLocal = entries.find(
-        (e) => e.regNo === regNo && e.dateKey === dateKey
-      );
-      if (existingLocal) {
-        showToast({
-          type: "duplicate",
-          message: `Already logged today at ${
-            getISTParts(new Date(existingLocal.timestamp)).timeFormatted
-          }`,
-        });
-        return;
+    async (
+      regNo: string,
+      entryReason: EntryReasonCode = "QR_SCAN"
+    ): Promise<boolean> => {
+      if (inFlightRegNosRef.current.has(regNo)) {
+        return false;
       }
-
-      const parsed = parseRegisterNumber(regNo, deptMap, now);
-      if (!parsed) {
-        showToast({
-          type: "error",
-          message: "Invalid 12-digit Register Number",
-        });
-        return;
-      }
-
-      const cached = byRegNo[regNo];
-      const studentName = cached?.name || "UNREGISTERED";
-      const department = cached?.department || parsed.department;
-      const yearOfStudy = parsed.yearOfStudy;
-      const minutesLate = calculateMinutesLate(now, cutoffTime);
-
-      if (!navigator.onLine) {
-        await queueOffline(
-          regNo,
-          studentName,
-          department,
-          yearOfStudy,
-          minutesLate,
-          now,
-          dateKey,
-          entryReason
-        );
-        return;
-      }
+      inFlightRegNosRef.current.add(regNo);
 
       try {
-        const res = await fetch("/api/attendance", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            regNo,
-            timestamp: now.toISOString(),
-            entryReason,
-          }),
-        });
+        const now = new Date();
+        const { dateKey } = getISTParts(now);
 
-        const data = await res.json();
-        if (res.status === 409) {
+        const existingLocal = entriesRef.current.find(
+          (e) => e.regNo === regNo && e.dateKey === dateKey
+        );
+        if (existingLocal) {
           showToast({
             type: "duplicate",
             message: `Already logged today at ${
-              data.existingTimestamp
-                ? getISTParts(new Date(data.existingTimestamp)).timeFormatted
-                : "earlier today"
+              getISTParts(new Date(existingLocal.timestamp)).timeFormatted
             }`,
           });
-          return;
-        }
-        if (!res.ok) {
-          showToast({
-            type: "error",
-            message: data.error || "Failed to record attendance",
-          });
-          return;
+          return false;
         }
 
-        const created: TodayEntry = data.entry;
-        entriesEpochRef.current += 1;
-        setEntries((prev) => [created, ...prev]);
-        notifyAttendanceSync();
-        showToast({
-          type: "success",
-          message: `${created.studentName} • ${
-            created.department
-          } ${formatYearLabel(created.yearOfStudy)} • ${formatLateDuration(
-            created.minutesLate
-          )} late`,
-        });
-      } catch {
-        await queueOffline(
-          regNo,
-          studentName,
-          department,
-          yearOfStudy,
-          minutesLate,
-          now,
-          dateKey,
-          entryReason
-        );
+        const parsed = parseRegisterNumber(regNo, deptMap, now);
+        if (!parsed) {
+          showToast({
+            type: "error",
+            message: "Invalid 12-digit Register Number",
+          });
+          return false;
+        }
+
+        const cached = byRegNo[regNo];
+        const studentName = cached?.name || "UNREGISTERED";
+        const department = cached?.department || parsed.department;
+        const yearOfStudy = parsed.yearOfStudy;
+        const minutesLate = calculateMinutesLate(now, cutoffTime);
+
+        if (!navigator.onLine) {
+          return await queueOffline(
+            regNo,
+            studentName,
+            department,
+            yearOfStudy,
+            minutesLate,
+            now,
+            dateKey,
+            entryReason
+          );
+        }
+
+        try {
+          const data = await apiFetch<{ entry: TodayEntry }>("/api/attendance", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              regNo,
+              timestamp: now.toISOString(),
+              entryReason,
+            }),
+            timeoutMs: 8000,
+          });
+
+          const created = data.entry;
+          entriesEpochRef.current += 1;
+          setEntries((prev) => {
+            if (
+              prev.some(
+                (e) => e.regNo === created.regNo && e.dateKey === created.dateKey
+              )
+            ) {
+              return prev;
+            }
+            return [created, ...prev];
+          });
+          notifyAttendanceSync();
+          showToast({
+            type: "success",
+            message: `${created.studentName} • ${
+              created.department
+            } ${formatYearLabel(created.yearOfStudy)} • ${formatLateDuration(
+              created.minutesLate
+            )} late`,
+          });
+          return true;
+        } catch (err) {
+          if (err instanceof ApiFetchError) {
+            if (err.redirected) return false;
+            if (err.status === 409) {
+              const errData = (err.data || {}) as { existingTimestamp?: string };
+              showToast({
+                type: "duplicate",
+                message: `Already logged today at ${
+                  errData.existingTimestamp
+                    ? getISTParts(new Date(errData.existingTimestamp))
+                        .timeFormatted
+                    : "earlier today"
+                }`,
+              });
+              return false;
+            }
+            if (err.status >= 400 && err.status < 500) {
+              showToast({
+                type: "error",
+                message: err.message || "Failed to record attendance",
+              });
+              return false;
+            }
+          }
+
+          return await queueOffline(
+            regNo,
+            studentName,
+            department,
+            yearOfStudy,
+            minutesLate,
+            now,
+            dateKey,
+            entryReason
+          );
+        }
+      } finally {
+        inFlightRegNosRef.current.delete(regNo);
       }
     },
-    [byRegNo, cutoffTime, deptMap, entries, queueOffline, showToast]
+    [byRegNo, cutoffTime, deptMap, queueOffline, showToast]
   );
 
   const handleQrDecoded = useCallback(
@@ -638,7 +864,7 @@ export function ScannerView({
         });
         return;
       }
-      recordByRegNo(extracted.regNo);
+      void recordByRegNo(extracted.regNo);
     },
     [recordByRegNo, showToast]
   );
@@ -648,6 +874,7 @@ export function ScannerView({
   }, [handleQrDecoded]);
 
   const inspectTrackCapabilities = useCallback(() => {
+    if (!mountedRef.current) return;
     const track = getActiveVideoTrack();
     if (!track || typeof track.getCapabilities !== "function") return;
     const caps = track.getCapabilities() as {
@@ -676,7 +903,7 @@ export function ScannerView({
       await track.applyConstraints({
         advanced: [{ torch: next } as MediaTrackConstraintSet],
       });
-      setTorchOn(next);
+      if (mountedRef.current) setTorchOn(next);
     } catch {
       showToast({ type: "error", message: "Flashlight unavailable on this camera" });
     }
@@ -692,7 +919,7 @@ export function ScannerView({
       await track.applyConstraints({
         advanced: [{ zoom: nextZoom } as MediaTrackConstraintSet],
       });
-      setZoomLevel(nextZoom);
+      if (mountedRef.current) setZoomLevel(nextZoom);
     } catch {
       // Ignore unsupported zoom
     }
@@ -700,13 +927,22 @@ export function ScannerView({
 
   const startCameraWithDevice = useCallback(
     async (explicitIdx?: number) => {
+      const seq = ++cameraStartSeqRef.current;
       setCameraError("");
+      setCameraStarting(true);
       await safelyStopScanner();
+
+      if (!mountedRef.current || cameraStartSeqRef.current !== seq) {
+        return;
+      }
 
       try {
         const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import(
           "html5-qrcode"
         );
+        if (!mountedRef.current || cameraStartSeqRef.current !== seq) {
+          return;
+        }
 
         let cameraTarget: string | { facingMode: string } = {
           facingMode: "environment",
@@ -714,6 +950,9 @@ export function ScannerView({
 
         try {
           const detected = await Html5Qrcode.getCameras();
+          if (!mountedRef.current || cameraStartSeqRef.current !== seq) {
+            return;
+          }
           if (detected.length > 0) {
             const list = detected.map((d) => ({
               id: d.id,
@@ -736,6 +975,10 @@ export function ScannerView({
           // Use facingMode fallback
         }
 
+        if (!mountedRef.current || cameraStartSeqRef.current !== seq) {
+          return;
+        }
+
         const html5QrCode = new Html5Qrcode("qr-reader-viewport", {
           formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
           experimentalFeatures: { useBarCodeDetectorIfSupported: true },
@@ -743,48 +986,98 @@ export function ScannerView({
         });
         scannerRef.current = html5QrCode;
 
-        await html5QrCode.start(
-          cameraTarget,
-          {
-            fps: 24,
-            disableFlip: false,
-            videoConstraints: {
-              ...(typeof cameraTarget === "string"
-                ? { deviceId: { exact: cameraTarget } }
-                : { facingMode: { ideal: "environment" } }),
-              width: { min: 720, ideal: 1920 },
-              height: { min: 720, ideal: 1080 },
+        const baseConstraint =
+          typeof cameraTarget === "string"
+            ? { deviceId: { exact: cameraTarget } }
+            : { facingMode: { ideal: "environment" } };
+
+        const runStart = async (highRes: boolean) => {
+          await html5QrCode.start(
+            cameraTarget,
+            {
+              fps: 24,
+              disableFlip: false,
+              videoConstraints: highRes
+                ? {
+                    ...baseConstraint,
+                    width: { min: 720, ideal: 1920 },
+                    height: { min: 720, ideal: 1080 },
+                  }
+                : baseConstraint,
             },
-          },
-          (decodedText) => onQrScanRef.current(decodedText),
-          () => {}
-        );
+            (decodedText) => onQrScanRef.current(decodedText),
+            () => {}
+          );
+        };
+
+        try {
+          await runStart(true);
+        } catch (highResErr) {
+          const name = highResErr instanceof Error ? highResErr.name : "";
+          const msg = highResErr instanceof Error ? highResErr.message : "";
+          if (
+            name === "OverconstrainedError" ||
+            /overconstrained|constraint/i.test(msg)
+          ) {
+            await runStart(false);
+          } else {
+            throw highResErr;
+          }
+        }
+
+        if (!mountedRef.current || cameraStartSeqRef.current !== seq) {
+          await Promise.resolve(html5QrCode.stop()).catch(() => {});
+          try {
+            html5QrCode.clear();
+          } catch {
+            // Safe guard
+          }
+          if (scannerRef.current === html5QrCode) {
+            scannerRef.current = null;
+          }
+          return;
+        }
+
         isScanningRef.current = true;
         setCameraActive(true);
-        setTimeout(inspectTrackCapabilities, 300);
+        setCameraStarting(false);
+        inspectTimerRef.current = window.setTimeout(inspectTrackCapabilities, 300);
       } catch (err) {
-        scannerRef.current = null;
-        isScanningRef.current = false;
-        setCameraActive(false);
-        setCameraError(
-          err instanceof Error
-            ? err.message
-            : "Unable to access camera. Use Manual Register No input."
-        );
+        if (mountedRef.current && cameraStartSeqRef.current === seq) {
+          scannerRef.current = null;
+          isScanningRef.current = false;
+          setCameraActive(false);
+          setCameraStarting(false);
+          const rawMsg =
+            err instanceof Error
+              ? err.message
+              : "Unable to access camera. Use Manual Register No input.";
+          setCameraError(
+            /permission|notallowed/i.test(rawMsg)
+              ? "Camera permission denied. Allow camera access or use Manual Register No below."
+              : rawMsg
+          );
+        }
       }
     },
     [inspectTrackCapabilities, safelyStopScanner]
   );
 
-  const didAutoStartRef = useRef(false);
-
   useEffect(() => {
-    if (!didAutoStartRef.current) {
-      didAutoStartRef.current = true;
-      startCameraWithDevice();
-    }
+    mountedRef.current = true;
+    void startCameraWithDevice();
     return () => {
-      safelyStopScanner();
+      mountedRef.current = false;
+      cameraStartSeqRef.current += 1;
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      if (inspectTimerRef.current !== null) {
+        window.clearTimeout(inspectTimerRef.current);
+        inspectTimerRef.current = null;
+      }
+      void safelyStopScanner();
     };
   }, [safelyStopScanner, startCameraWithDevice]);
 
@@ -806,11 +1099,10 @@ export function ScannerView({
       )
     );
 
-    // Keep offline queue aligned if this entry is still waiting to sync
-    try {
+    const updatedOfflineQueue = await withQueueLock(async () => {
       const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
       let touched = false;
-      const updatedQueue = queue.map((q) => {
+      const nextQueue = queue.map((q) => {
         if (q.regNo === entry.regNo && q.dateKey === entry.dateKey) {
           touched = true;
           return { ...q, entryReason: nextReason };
@@ -818,15 +1110,64 @@ export function ScannerView({
         return q;
       });
       if (touched) {
-        await set(idbQueueKey, updatedQueue);
+        await set(idbQueueKey, nextQueue);
       }
-    } catch {
-      // Ignore IDB errors
-    }
+      return touched;
+    }).catch(() => false);
+
+    const revertLocal = async () => {
+      entriesEpochRef.current += 1;
+      setEntries((prev) =>
+        prev.map((item) =>
+          item.id === entry.id ||
+          (item.regNo === entry.regNo && item.dateKey === entry.dateKey)
+            ? { ...item, entryReason: previousReason }
+            : item
+        )
+      );
+      if (updatedOfflineQueue) {
+        await withQueueLock(async () => {
+          const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
+          const reverted = queue.map((q) =>
+            q.regNo === entry.regNo && q.dateKey === entry.dateKey
+              ? { ...q, entryReason: previousReason as EntryReasonCode }
+              : q
+          );
+          await set(idbQueueKey, reverted);
+        }).catch(() => {});
+      }
+    };
 
     try {
-      if (navigator.onLine) {
-        const res = await fetch("/api/attendance/reason", {
+      if (updatedOfflineQueue || entry.id.startsWith("offline-")) {
+        if (navigator.onLine) {
+          void flushOfflineQueue(true);
+        }
+        showToast(
+          {
+            type: "success",
+            message: `Updated queued entry → ${formatEntryReason(nextReason)}`,
+          },
+          { silentAudio: true }
+        );
+        return;
+      }
+
+      if (!navigator.onLine) {
+        await revertLocal();
+        showToast(
+          {
+            type: "error",
+            message: "Must be online to modify an already-synced entry.",
+          },
+          { silentAudio: true }
+        );
+        return;
+      }
+
+      const data = await apiFetch<{ entry?: TodayEntry }>(
+        "/api/attendance/reason",
+        {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -835,40 +1176,24 @@ export function ScannerView({
             dateKey: entry.dateKey,
             entryReason: nextReason,
           }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          // Revert cleanly on API error
-          entriesEpochRef.current += 1;
-          setEntries((prev) =>
-            prev.map((item) =>
-              item.id === entry.id ||
-              (item.regNo === entry.regNo && item.dateKey === entry.dateKey)
-                ? { ...item, entryReason: previousReason }
-                : item
-            )
-          );
-          showToast(
-            {
-              type: "error",
-              message: data.error || "Failed to update entry reason",
-            },
-            { silentAudio: true }
-          );
-          return;
+          timeoutMs: 8000,
         }
-        if (data.entry) {
-          entriesEpochRef.current += 1;
-          setEntries((prev) =>
-            prev.map((item) =>
-              item.id === entry.id || item.regNo === data.entry.regNo
-                ? data.entry
-                : item
-            )
-          );
-        }
-        notifyAttendanceSync();
+      );
+
+      if (data.entry && mountedRef.current) {
+        const updatedEntry = data.entry;
+        entriesEpochRef.current += 1;
+        setEntries((prev) =>
+          prev.map((item) =>
+            item.id === entry.id ||
+            (item.regNo === updatedEntry.regNo &&
+              item.dateKey === updatedEntry.dateKey)
+              ? updatedEntry
+              : item
+          )
+        );
       }
+      notifyAttendanceSync();
       showToast(
         {
           type: "success",
@@ -878,19 +1203,26 @@ export function ScannerView({
         },
         { silentAudio: true }
       );
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiFetchError && err.redirected) return;
+      await revertLocal();
       showToast(
         {
-          type: "success",
-          message: `Updated offline queue → ${formatEntryReason(nextReason)}`,
+          type: "error",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Failed to update entry reason",
         },
         { silentAudio: true }
       );
     } finally {
-      setReasonBusy(false);
-      setConfirmReasonEntry(null);
+      if (mountedRef.current) {
+        setReasonBusy(false);
+        setConfirmReasonEntry(null);
+      }
     }
-  }, [confirmReasonEntry, idbQueueKey, reasonBusy, showToast]);
+  }, [confirmReasonEntry, flushOfflineQueue, idbQueueKey, reasonBusy, showToast, withQueueLock]);
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -904,10 +1236,13 @@ export function ScannerView({
     }
     setSubmittingManual(true);
     try {
-      await recordByRegNo(cleaned, manualReason);
-      setManualRegNo("");
+      const ok = await recordByRegNo(cleaned, manualReason);
+      if (ok) {
+        setManualRegNo("");
+        setManualReason("NO_ID_CARD");
+      }
     } finally {
-      setSubmittingManual(false);
+      if (mountedRef.current) setSubmittingManual(false);
     }
   };
 
@@ -941,15 +1276,19 @@ export function ScannerView({
 
   return (
     <div className="mx-auto max-w-[1200px] px-3 py-3 sm:px-6 sm:py-6 space-y-3 sm:space-y-4">
-      {/* Compact Phone-First Status Bar */}
       <div className="bw-card grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-between p-3">
         <div className="flex items-center gap-1.5 text-xs font-mono font-medium text-[#09090B]">
           <Clock className="h-3.5 w-3.5 text-[#3F3F46] shrink-0" />
-          <span className="truncate">{istClock || "--:--:--"} IST</span>
+          <span className="truncate">
+            <IstClock
+              initialDateKey={todayDateKey}
+              onDateChange={handleDateRollover}
+            />
+          </span>
         </div>
 
         <div className="flex items-center justify-end sm:justify-start">
-          <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-xs sm:text-xs font-mono font-medium text-[#09090B]">
+          <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-xs font-mono font-medium text-[#09090B]">
             Cutoff: {formatCutoffDisplay(cutoffTime)}
           </span>
         </div>
@@ -973,7 +1312,7 @@ export function ScannerView({
           {isOnline && queuedCount > 0 && (
             <button
               type="button"
-              onClick={flushOfflineQueue}
+              onClick={() => void flushOfflineQueue(true)}
               disabled={isSyncing}
               className="btn-white inline-flex h-6 items-center gap-1 px-2 text-xs"
             >
@@ -1016,27 +1355,29 @@ export function ScannerView({
         </div>
       )}
 
-      {/* Main Grid */}
       <div className="grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-12">
-        {/* Camera Scanner */}
         <div className="bw-card lg:col-span-7 p-3 sm:p-5">
           <div className="mb-2.5 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <h1 className="text-sm font-semibold text-[#09090B]">
                 QR ID Card Scanner
               </h1>
-              <p className="truncate text-xs sm:text-xs text-[#3F3F46]">
+              <p className="truncate text-xs text-[#3F3F46]">
                 HD continuous autofocus · works at distance
               </p>
             </div>
 
             <button
               type="button"
-              onClick={
-                cameraActive
-                  ? safelyStopScanner
-                  : () => startCameraWithDevice()
-              }
+              onClick={() => {
+                if (cameraActive) {
+                  cameraStartSeqRef.current += 1;
+                  void safelyStopScanner();
+                } else {
+                  void startCameraWithDevice();
+                }
+              }}
+              disabled={cameraStarting}
               className={`inline-flex h-10 sm:h-11 shrink-0 items-center gap-1.5 px-3.5 text-xs ${
                 cameraActive ? "btn-white" : "btn-black"
               }`}
@@ -1049,24 +1390,25 @@ export function ScannerView({
               ) : (
                 <>
                   <Camera className="h-4 w-4" />
-                  <span>Start Camera</span>
+                  <span>{cameraStarting ? "Starting..." : "Start Camera"}</span>
                 </>
               )}
             </button>
           </div>
 
-          {/* Phone-fitted Viewfinder */}
           <div className="relative overflow-hidden rounded-xl border border-[#E5E7EB] bg-[#09090B] h-[48vh] min-h-[280px] max-h-[420px] flex items-center justify-center">
             <div
               id="qr-reader-viewport"
-              className={cameraActive ? "h-full w-full" : "hidden"}
+              className={`h-full w-full transition-opacity duration-150 ${
+                cameraActive ? "opacity-100" : "opacity-0 pointer-events-none"
+              }`}
             />
 
             {!cameraActive && (
-              <div className="flex flex-col items-center justify-center p-5 text-center text-white/80">
+              <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center text-white/80">
                 <Camera className="mb-2 h-8 w-8 text-white/50" />
                 <p className="text-sm font-medium text-white">
-                  Camera is paused
+                  {cameraStarting ? "Starting camera..." : "Camera is paused"}
                 </p>
                 <p className="mt-1 max-w-xs text-xs text-white/60">
                   Tap &ldquo;Start Camera&rdquo; to scan ID cards, or enter the
@@ -1080,7 +1422,6 @@ export function ScannerView({
               </div>
             )}
 
-            {/* Google Pay-style Corner Bracket Reticle + Floating Flash/Zoom/Switch HUD */}
             {cameraActive && (
               <>
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -1092,7 +1433,6 @@ export function ScannerView({
                   </div>
                 </div>
 
-                {/* Bottom HUD Controls (Flash, Zoom, Switch Camera) */}
                 <div className="absolute bottom-3 left-0 right-0 flex items-center justify-center gap-2 px-3">
                   {torchSupported && (
                     <button
@@ -1124,7 +1464,7 @@ export function ScannerView({
                     <button
                       type="button"
                       onClick={() =>
-                        startCameraWithDevice(
+                        void startCameraWithDevice(
                           (activeCameraIdx + 1) % cameras.length
                         )
                       }
@@ -1140,7 +1480,6 @@ export function ScannerView({
           </div>
         </div>
 
-        {/* Manual 12-Digit Register No Fallback */}
         <div className="bw-card lg:col-span-5 p-3.5 sm:p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center gap-2.5">
@@ -1151,7 +1490,7 @@ export function ScannerView({
                 <h2 className="text-sm font-semibold text-[#09090B]">
                   Manual Register Number
                 </h2>
-                <p className="text-xs sm:text-xs text-[#3F3F46]">
+                <p className="text-xs text-[#3F3F46]">
                   Select reason and enter 12-digit Register No
                 </p>
               </div>
@@ -1227,7 +1566,6 @@ export function ScannerView({
         </div>
       </div>
 
-      {/* Today's Live List */}
       <div className="bw-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] px-4 py-3">
           <div>

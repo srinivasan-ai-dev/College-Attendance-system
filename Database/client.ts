@@ -10,7 +10,8 @@ export const prisma =
     log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
   });
 
-if (process.env.NODE_ENV !== "production") {
+// Persist singleton across chunk reloads in both development and serverless production
+if (!globalForPrisma.prisma) {
   globalForPrisma.prisma = prisma;
 }
 
@@ -35,6 +36,7 @@ export const DEFAULT_TENANT_DEPT_MAP: Record<string, string> = {
   "114": "MECH",
 };
 
+const MAX_CACHE_ENTRIES = 5000;
 const tenantConfigCache = new Map<
   string,
   { data: CachedTenantConfig; expiresAt: number }
@@ -45,15 +47,78 @@ const sessionStatusCache = new Map<
   { active: boolean; expiresAt: number; lastTouchAt: number }
 >();
 
+function pruneCache<V extends { expiresAt: number }>(
+  map: Map<string, V>,
+  now: number
+): void {
+  if (map.size < MAX_CACHE_ENTRIES) return;
+  for (const [k, v] of map.entries()) {
+    if (v.expiresAt <= now) {
+      map.delete(k);
+    }
+  }
+  while (map.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = map.keys().next().value;
+    if (!oldestKey) break;
+    map.delete(oldestKey);
+  }
+}
+
+async function upstashCacheCmd(
+  args: Array<string | number>
+): Promise<unknown | null> {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return null;
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(args),
+      cache: "no-store",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { result?: unknown };
+    return json.result ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getTenantConfigCached(
-  tenantId: string
+  tenantId: string,
+  options?: { bypassCache?: boolean }
 ): Promise<CachedTenantConfig | null> {
   if (!tenantId) return null;
 
   const now = Date.now();
-  const hit = tenantConfigCache.get(tenantId);
-  if (hit && hit.expiresAt > now) {
-    return hit.data;
+  if (!options?.bypassCache) {
+    const hit = tenantConfigCache.get(tenantId);
+    if (hit && hit.expiresAt > now) {
+      return hit.data;
+    }
+
+    if (
+      process.env.UPSTASH_REDIS_REST_URL &&
+      process.env.UPSTASH_REDIS_REST_TOKEN
+    ) {
+      const raw = await upstashCacheCmd(["GET", `cache:tenant:${tenantId}`]);
+      if (typeof raw === "string") {
+        try {
+          const parsed = JSON.parse(raw) as CachedTenantConfig;
+          pruneCache(tenantConfigCache, now);
+          tenantConfigCache.set(tenantId, { data: parsed, expiresAt: now + 10_000 });
+          return parsed;
+        } catch {
+          // Fallback to DB
+        }
+      }
+    }
   }
 
   const row = await prisma.tenant.findUnique({ where: { id: tenantId } });
@@ -78,13 +143,32 @@ export async function getTenantConfigCached(
     expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
   };
 
-  tenantConfigCache.set(tenantId, { data, expiresAt: now + 15_000 });
+  pruneCache(tenantConfigCache, now);
+  tenantConfigCache.set(tenantId, { data, expiresAt: now + 10_000 });
+  if (
+    process.env.UPSTASH_REDIS_REST_URL &&
+    process.env.UPSTASH_REDIS_REST_TOKEN
+  ) {
+    upstashCacheCmd([
+      "SET",
+      `cache:tenant:${tenantId}`,
+      JSON.stringify(data),
+      "EX",
+      15,
+    ]).catch(() => {});
+  }
   return data;
 }
 
 export function invalidateTenantConfigCache(tenantId?: string): void {
   if (tenantId) {
     tenantConfigCache.delete(tenantId);
+    if (
+      process.env.UPSTASH_REDIS_REST_URL &&
+      process.env.UPSTASH_REDIS_REST_TOKEN
+    ) {
+      upstashCacheCmd(["DEL", `cache:tenant:${tenantId}`]).catch(() => {});
+    }
   } else {
     tenantConfigCache.clear();
   }
@@ -99,8 +183,9 @@ export function isTenantActive(config: CachedTenantConfig | null): boolean {
 }
 
 /**
- * Verifies a server-side session ID with a short 3s cache so device revocations
- * take effect almost immediately across serverless requests, while updating lastSeenAt cleanly.
+ * Verifies a server-side session ID.
+ * Uses a fast 3s local cache + Upstash revocation marker when configured,
+ * so revoked sessions reject immediately across serverless lambdas.
  */
 export async function isSessionActiveCached(
   sessionId?: string | null
@@ -108,11 +193,25 @@ export async function isSessionActiveCached(
   if (!sessionId) return false;
 
   const now = Date.now();
+  if (
+    process.env.UPSTASH_REDIS_REST_URL &&
+    process.env.UPSTASH_REDIS_REST_TOKEN
+  ) {
+    const revokedMarker = await upstashCacheCmd([
+      "GET",
+      `revoked:session:${sessionId}`,
+    ]);
+    if (revokedMarker === "1") {
+      sessionStatusCache.delete(sessionId);
+      return false;
+    }
+  }
+
   const cached = sessionStatusCache.get(sessionId);
   if (cached && cached.expiresAt > now) {
     if (cached.active && now - cached.lastTouchAt > 60_000) {
       cached.lastTouchAt = now;
-      prisma.session
+      await prisma.session
         .update({
           where: { id: sessionId },
           data: { lastSeenAt: new Date(now) },
@@ -131,6 +230,7 @@ export async function isSessionActiveCached(
     row && !row.revokedAt && row.expiresAt.getTime() > now
   );
 
+  pruneCache(sessionStatusCache, now);
   sessionStatusCache.set(sessionId, {
     active,
     expiresAt: now + 3_000,
@@ -138,7 +238,7 @@ export async function isSessionActiveCached(
   });
 
   if (active && row && now - row.lastSeenAt.getTime() > 60_000) {
-    prisma.session
+    await prisma.session
       .update({
         where: { id: sessionId },
         data: { lastSeenAt: new Date(now) },
@@ -152,6 +252,18 @@ export async function isSessionActiveCached(
 export function invalidateSessionCache(sessionId?: string): void {
   if (sessionId) {
     sessionStatusCache.delete(sessionId);
+    if (
+      process.env.UPSTASH_REDIS_REST_URL &&
+      process.env.UPSTASH_REDIS_REST_TOKEN
+    ) {
+      upstashCacheCmd([
+        "SET",
+        `revoked:session:${sessionId}`,
+        "1",
+        "EX",
+        60,
+      ]).catch(() => {});
+    }
   } else {
     sessionStatusCache.clear();
   }
@@ -167,20 +279,52 @@ const TENANT_SCOPED_MODELS = new Set([
   "AuditLog",
 ]);
 
+function enforceTenantOnDataNode(
+  node: unknown,
+  tenantId: string
+): Record<string, unknown> {
+  if (!node || typeof node !== "object" || Array.isArray(node)) {
+    return { tenantId };
+  }
+  const src = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(src)) {
+    // Block all nested Prisma relation mutations (connect/create/update/etc.)
+    if (
+      v &&
+      typeof v === "object" &&
+      !Array.isArray(v) &&
+      !(v instanceof Date) &&
+      ("connect" in v ||
+        "create" in v ||
+        "createMany" in v ||
+        "connectOrCreate" in v ||
+        "update" in v ||
+        "updateMany" in v ||
+        "upsert" in v ||
+        "delete" in v ||
+        "deleteMany" in v ||
+        "set" in v ||
+        "disconnect" in v)
+    ) {
+      throw new Error(
+        `Tenant isolation violation: nested relation mutation on '${k}' is disallowed`
+      );
+    }
+    out[k] = v;
+  }
+  out.tenantId = tenantId;
+  return out;
+}
+
 function injectTenantIntoData(
   data: unknown,
   tenantId: string
 ): Record<string, unknown> | Array<Record<string, unknown>> {
   if (Array.isArray(data)) {
-    return data.map((item) => ({
-      ...(item as Record<string, unknown>),
-      tenantId,
-    }));
+    return data.map((item) => enforceTenantOnDataNode(item, tenantId));
   }
-  return {
-    ...((data as Record<string, unknown>) || {}),
-    tenantId,
-  };
+  return enforceTenantOnDataNode(data, tenantId);
 }
 
 function assertCompoundWhereHasTenant(
@@ -203,17 +347,8 @@ function assertCompoundWhereHasTenant(
   return next;
 }
 
-/**
- * Returns a tenant-isolated Prisma client extension.
- * Automatically injects & verifies `tenantId` on EVERY read, count, create, update, and delete
- * so cross-tenant data access is prevented even if a caller omits `tenantId`.
- */
-export function getTenantDb(tenantId: string) {
-  if (!tenantId || !tenantId.trim()) {
-    throw new Error("Tenant isolation violation: missing tenantId");
-  }
-
-  return prisma.$extends({
+function buildTenantExtension(client: PrismaClient, tenantId: string) {
+  const extended = client.$extends({
     name: `tenant-isolation-${tenantId}`,
     query: {
       $allModels: {
@@ -230,21 +365,27 @@ export function getTenantDb(tenantId: string) {
                 ...((safeArgs.where as Record<string, unknown>) || {}),
                 id: tenantId,
               };
+              // Block relation includes on Tenant from reading unscoped data
+              delete safeArgs.include;
               return query(safeArgs);
             }
             if (operation === "update") {
               safeArgs.where = { id: tenantId };
-              if (safeArgs.data && typeof safeArgs.data === "object") {
-                const d = { ...(safeArgs.data as Record<string, unknown>) };
-                delete d.id;
-                delete d.slug;
-                delete d.plan;
-                delete d.maxStudents;
-                delete d.maxUsers;
-                delete d.isActive;
-                delete d.expiresAt;
-                safeArgs.data = d;
+              const rawData =
+                (safeArgs.data as Record<string, unknown>) || {};
+              // Strict allowlist: never allow plan/quota/suspension/slug/relation tampering
+              const safeData: Record<string, unknown> = {};
+              if (typeof rawData.name === "string") {
+                safeData.name = rawData.name;
               }
+              if (typeof rawData.cutoffTime === "string") {
+                safeData.cutoffTime = rawData.cutoffTime;
+              }
+              if (rawData.deptMapJson !== undefined) {
+                safeData.deptMapJson = rawData.deptMapJson;
+              }
+              safeArgs.data = safeData;
+              delete safeArgs.include;
               return query(safeArgs);
             }
             throw new Error(
@@ -274,10 +415,10 @@ export function getTenantDb(tenantId: string) {
             );
             safeArgs.create = injectTenantIntoData(safeArgs.create, tenantId);
             if (safeArgs.update && typeof safeArgs.update === "object") {
-              safeArgs.update = {
-                ...(safeArgs.update as Record<string, unknown>),
-                tenantId,
-              };
+              safeArgs.update = enforceTenantOnDataNode(
+                safeArgs.update,
+                tenantId
+              );
             }
             return query(safeArgs);
           }
@@ -297,10 +438,7 @@ export function getTenantDb(tenantId: string) {
               safeArgs.data &&
               typeof safeArgs.data === "object"
             ) {
-              safeArgs.data = {
-                ...(safeArgs.data as Record<string, unknown>),
-                tenantId,
-              };
+              safeArgs.data = enforceTenantOnDataNode(safeArgs.data, tenantId);
             }
             return query(safeArgs);
           }
@@ -310,20 +448,45 @@ export function getTenantDb(tenantId: string) {
             tenantId,
           };
           if (
-            operation === "updateMany" &&
+            (operation === "updateMany" ||
+              operation === "updateManyAndReturn") &&
             safeArgs.data &&
             typeof safeArgs.data === "object"
           ) {
-            safeArgs.data = {
-              ...(safeArgs.data as Record<string, unknown>),
-              tenantId,
-            };
+            safeArgs.data = enforceTenantOnDataNode(safeArgs.data, tenantId);
           }
           return query(safeArgs);
         },
       },
     },
   });
+
+  return extended;
 }
 
-export type TenantPrismaClient = ReturnType<typeof getTenantDb>;
+export type TenantPrismaClient = ReturnType<typeof buildTenantExtension>;
+
+/**
+ * Returns a tenant-isolated Prisma client extension with $transaction support
+ * and runtime rejection of raw SQL escape hatches.
+ */
+export function getTenantDb(tenantId: string): TenantPrismaClient {
+  if (!tenantId || !tenantId.trim()) {
+    throw new Error("Tenant isolation violation: missing tenantId");
+  }
+
+  const extended = buildTenantExtension(prisma, tenantId);
+
+  // Runtime block on raw SQL calls from tenant-scoped clients
+  const rawBlocked = () => {
+    throw new Error("Tenant isolation violation: raw SQL disallowed");
+  };
+  Object.defineProperties(extended, {
+    $queryRaw: { value: rawBlocked, configurable: true },
+    $queryRawUnsafe: { value: rawBlocked, configurable: true },
+    $executeRaw: { value: rawBlocked, configurable: true },
+    $executeRawUnsafe: { value: rawBlocked, configurable: true },
+  });
+
+  return extended;
+}

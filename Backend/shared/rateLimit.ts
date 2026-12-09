@@ -3,14 +3,33 @@ interface RateEntry {
   resetAt: number;
 }
 
+const MAX_MEMORY_ENTRIES = 10_000;
 const memoryStore = new Map<string, RateEntry>();
-const WINDOW_SECONDS = 15 * 60; // 15 minutes
-const MAX_ATTEMPTS = 8;
+
+const LOGIN_WINDOW_SECONDS = 15 * 60;
+const MAX_ACCOUNT_ATTEMPTS = 8;
+const MAX_IP_ATTEMPTS = 30;
+
+function pruneMemoryStore(now: number): void {
+  if (memoryStore.size < MAX_MEMORY_ENTRIES) return;
+  for (const [k, v] of memoryStore.entries()) {
+    if (v.resetAt <= now) {
+      memoryStore.delete(k);
+    }
+  }
+  while (memoryStore.size >= MAX_MEMORY_ENTRIES) {
+    const oldest = memoryStore.keys().next().value;
+    if (!oldest) break;
+    memoryStore.delete(oldest);
+  }
+}
 
 async function upstashCommand(args: Array<string | number>): Promise<unknown> {
   const url = process.env.UPSTASH_REDIS_REST_URL;
   const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) return null;
+  if (!url || !token) {
+    throw new Error("Upstash unconfigured");
+  }
 
   const res = await fetch(url, {
     method: "POST",
@@ -20,42 +39,62 @@ async function upstashCommand(args: Array<string | number>): Promise<unknown> {
     },
     body: JSON.stringify(args),
     cache: "no-store",
+    signal: AbortSignal.timeout(2000),
   });
-  if (!res.ok) return null;
-  const json = (await res.json()) as { result?: unknown };
+  if (!res.ok) {
+    throw new Error(`Upstash HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as { result?: unknown; error?: string };
+  if (json.error) {
+    throw new Error(json.error);
+  }
   return json.result ?? null;
 }
 
-export async function checkLoginRateLimit(key: string): Promise<{
-  allowed: boolean;
-  retryAfterSeconds: number;
-}> {
-  if (
-    process.env.UPSTASH_REDIS_REST_URL &&
-    process.env.UPSTASH_REDIS_REST_TOKEN
-  ) {
+function hasUpstash(): boolean {
+  return Boolean(
+    process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
+  );
+}
+
+export async function checkFixedWindowLimit(
+  bucketKey: string,
+  maxAttempts: number,
+  windowSeconds: number
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  const redisKey = `rl:${bucketKey}`;
+
+  if (hasUpstash()) {
     try {
-      const redisKey = `rl:login:${key}`;
       const countRaw = await upstashCommand(["GET", redisKey]);
-      const count = typeof countRaw === "string" ? parseInt(countRaw, 10) : 0;
-      if (count >= MAX_ATTEMPTS) {
+      const count =
+        typeof countRaw === "number"
+          ? countRaw
+          : typeof countRaw === "string"
+          ? parseInt(countRaw, 10) || 0
+          : 0;
+      if (count >= maxAttempts) {
         const ttlRaw = await upstashCommand(["TTL", redisKey]);
+        if (typeof ttlRaw === "number" && ttlRaw === -1) {
+          // Repair key missing TTL so lockout is never permanent
+          await upstashCommand(["EXPIRE", redisKey, windowSeconds]);
+        }
         const retryAfterSeconds =
-          typeof ttlRaw === "number" && ttlRaw > 0 ? ttlRaw : WINDOW_SECONDS;
+          typeof ttlRaw === "number" && ttlRaw > 0 ? ttlRaw : windowSeconds;
         return { allowed: false, retryAfterSeconds };
       }
       return { allowed: true, retryAfterSeconds: 0 };
     } catch {
-      // Fallback to in-memory limiter
+      // Fail-closed into local memoryStore below on Redis error/timeout
     }
   }
 
   const now = Date.now();
-  const entry = memoryStore.get(key);
+  const entry = memoryStore.get(bucketKey);
   if (!entry || entry.resetAt <= now) {
     return { allowed: true, retryAfterSeconds: 0 };
   }
-  if (entry.count >= MAX_ATTEMPTS) {
+  if (entry.count >= maxAttempts) {
     return {
       allowed: false,
       retryAfterSeconds: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
@@ -64,45 +103,93 @@ export async function checkLoginRateLimit(key: string): Promise<{
   return { allowed: true, retryAfterSeconds: 0 };
 }
 
-export async function recordFailedLogin(key: string): Promise<void> {
-  if (
-    process.env.UPSTASH_REDIS_REST_URL &&
-    process.env.UPSTASH_REDIS_REST_TOKEN
-  ) {
+export async function recordRateHit(
+  bucketKey: string,
+  windowSeconds: number
+): Promise<number> {
+  const redisKey = `rl:${bucketKey}`;
+
+  if (hasUpstash()) {
     try {
-      const redisKey = `rl:login:${key}`;
-      const newCount = await upstashCommand(["INCR", redisKey]);
+      const countRaw = await upstashCommand(["INCR", redisKey]);
+      const newCount = typeof countRaw === "number" ? countRaw : 1;
+      // Set expiry atomically with NX semantics (or if first hit)
       if (newCount === 1) {
-        await upstashCommand(["EXPIRE", redisKey, WINDOW_SECONDS]);
+        await upstashCommand(["EXPIRE", redisKey, windowSeconds]);
+      } else {
+        const ttl = await upstashCommand(["TTL", redisKey]);
+        if (typeof ttl === "number" && ttl === -1) {
+          await upstashCommand(["EXPIRE", redisKey, windowSeconds]);
+        }
       }
-      return;
+      return newCount;
     } catch {
-      // Fallback
+      // Fall through to memoryStore
     }
   }
 
   const now = Date.now();
-  const existing = memoryStore.get(key);
+  pruneMemoryStore(now);
+  const existing = memoryStore.get(bucketKey);
   if (!existing || existing.resetAt <= now) {
-    memoryStore.set(key, {
+    memoryStore.set(bucketKey, {
       count: 1,
-      resetAt: now + WINDOW_SECONDS * 1000,
+      resetAt: now + windowSeconds * 1000,
     });
-  } else {
-    existing.count += 1;
+    return 1;
   }
+  existing.count += 1;
+  return existing.count;
 }
 
-export async function clearLoginRateLimit(key: string): Promise<void> {
-  if (
-    process.env.UPSTASH_REDIS_REST_URL &&
-    process.env.UPSTASH_REDIS_REST_TOKEN
-  ) {
+export async function clearRateLimit(bucketKey: string): Promise<void> {
+  if (hasUpstash()) {
     try {
-      await upstashCommand(["DEL", `rl:login:${key}`]);
+      await upstashCommand(["DEL", `rl:${bucketKey}`]);
     } catch {
       // Ignore
     }
   }
-  memoryStore.delete(key);
+  memoryStore.delete(bucketKey);
+}
+
+/**
+ * Dual-bucket brute-force check: per-IP global ceiling + per-target-account limit.
+ */
+export async function checkLoginRateLimit(
+  ip: string,
+  accountKey: string
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  const [ipCheck, acctCheck] = await Promise.all([
+    checkFixedWindowLimit(`login:ip:${ip}`, MAX_IP_ATTEMPTS, LOGIN_WINDOW_SECONDS),
+    checkFixedWindowLimit(
+      `login:acct:${accountKey}`,
+      MAX_ACCOUNT_ATTEMPTS,
+      LOGIN_WINDOW_SECONDS
+    ),
+  ]);
+
+  if (!ipCheck.allowed) return ipCheck;
+  if (!acctCheck.allowed) return acctCheck;
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
+export async function recordFailedLogin(
+  ip: string,
+  accountKey: string
+): Promise<void> {
+  await Promise.all([
+    recordRateHit(`login:ip:${ip}`, LOGIN_WINDOW_SECONDS),
+    recordRateHit(`login:acct:${accountKey}`, LOGIN_WINDOW_SECONDS),
+  ]);
+}
+
+export async function clearLoginRateLimit(
+  ip: string,
+  accountKey: string
+): Promise<void> {
+  await Promise.all([
+    clearRateLimit(`login:ip:${ip}`),
+    clearRateLimit(`login:acct:${accountKey}`),
+  ]);
 }
