@@ -136,7 +136,35 @@ app.route("DELETE", "/settings", ["SUPER_ADMIN"], async ({ user }) => ({
 
 app.route("GET", "/audit-logs", ["SUPER_ADMIN"], async ({ user }) => ({
   status: 200,
-  data: { logs: await adminService.listAuditLogs(user!.tenantId!, 30) },
+  data: { logs: await adminService.listAuditLogs(user!.tenantId!, 50) },
+}));
+
+app.route("GET", "/sessions", ["SUPER_ADMIN"], async ({ user }) => ({
+  status: 200,
+  data: {
+    sessions: await adminService.listActiveSessions(
+      user!.tenantId!,
+      user!.sessionId
+    ),
+  },
+}));
+
+app.route("DELETE", "/sessions", ["SUPER_ADMIN"], async ({ query, user }) => ({
+  status: 200,
+  data: await adminService.revokeSession(
+    user!.tenantId!,
+    user!.username,
+    query.get("id") || ""
+  ),
+}));
+
+app.route("POST", "/sessions/revoke-all", ["SUPER_ADMIN"], async ({ user }) => ({
+  status: 200,
+  data: await adminService.revokeAllOtherSessions(
+    user!.tenantId!,
+    user!.username,
+    user!.sessionId
+  ),
 }));
 
 app.route("GET", "/db", ["SUPER_ADMIN"], async ({ query, user }) => ({

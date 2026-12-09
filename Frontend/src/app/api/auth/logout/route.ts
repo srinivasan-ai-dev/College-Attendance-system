@@ -1,7 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
-import { AUTH_COOKIE_NAME } from "@backend/shared/authMiddleware";
+import {
+  AUTH_COOKIE_NAME,
+  verifyAuthToken,
+} from "@backend/shared/authMiddleware";
+import { authService } from "@backend/services/auth.service";
 
 export async function POST(request: NextRequest) {
+  const token = request.cookies.get(AUTH_COOKIE_NAME)?.value;
+  if (token) {
+    const user = await verifyAuthToken(token);
+    if (user?.sessionId) {
+      await authService.revokeCurrentSession(user.sessionId);
+    }
+  }
+
   const isHttps =
     request.nextUrl.protocol === "https:" ||
     request.headers.get("x-forwarded-proto") === "https";

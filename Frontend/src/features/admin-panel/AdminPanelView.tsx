@@ -19,10 +19,16 @@ import {
   Pencil,
   Check,
   Search,
-  Copy,
+  Laptop,
+  Smartphone,
+  ShieldOff,
+  RefreshCw,
 } from "lucide-react";
 import {
   DEFAULT_DEPT_MAP,
+  formatEntryReason,
+  formatLateDuration,
+  getISTParts,
   parseRegisterNumber,
 } from "@backend/shared/auParser";
 import type { UserRole } from "@backend/shared/authMiddleware";
@@ -64,6 +70,20 @@ interface BatchCount {
   count: number;
 }
 
+interface ActiveSessionRow {
+  id: string;
+  userId: string;
+  username: string;
+  role: UserRole;
+  department: string | null;
+  deviceName: string;
+  ipAddress: string;
+  lastSeenAt: string;
+  createdAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
 type DbTableName =
   | "Student"
   | "GraduatedStudent"
@@ -78,23 +98,15 @@ interface AdminPanelViewProps {
   initialCutoffTime: string;
   initialDeptMap: Record<string, string>;
   currentUsername: string;
-  tenantSlug: string;
-  plan: string;
-  maxStudents: number;
-  maxUsers: number;
 }
 
-type AdminTab = "students" | "users" | "database" | "settings";
+type AdminTab = "students" | "users" | "sessions" | "database" | "settings";
 
 export function AdminPanelView({
   initialCollegeName,
   initialCutoffTime,
   initialDeptMap,
   currentUsername,
-  tenantSlug,
-  plan,
-  maxStudents,
-  maxUsers,
 }: AdminPanelViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>("students");
   const [banner, setBanner] = useState<{
@@ -127,7 +139,10 @@ export function AdminPanelView({
   const [resetUserId, setResetUserId] = useState<string | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState("");
 
-  // Tab 3: Database Explorer (Filter-Only)
+  // Tab 3: Logged-In Devices & Sessions
+  const [sessions, setSessions] = useState<ActiveSessionRow[]>([]);
+
+  // Tab 4: Database Explorer (Contextual Filters)
   const [dbTable, setDbTable] = useState<DbTableName>("Student");
   const [dbDept, setDbDept] = useState("ALL");
   const [dbBatch, setDbBatch] = useState("");
@@ -171,15 +186,21 @@ export function AdminPanelView({
 
   const loadPanelData = useCallback(async () => {
     try {
-      const [usersRes, cacheRes, logsRes, batchesRes] = await Promise.all([
-        fetch("/api/admin/users"),
-        fetch("/api/students/cache"),
-        fetch("/api/admin/audit-logs"),
-        fetch("/api/admin/students/batches"),
-      ]);
+      const [usersRes, sessionsRes, cacheRes, logsRes, batchesRes] =
+        await Promise.all([
+          fetch("/api/admin/users", { cache: "no-store" }),
+          fetch("/api/admin/sessions", { cache: "no-store" }),
+          fetch("/api/students/cache", { cache: "no-store" }),
+          fetch("/api/admin/audit-logs", { cache: "no-store" }),
+          fetch("/api/admin/students/batches", { cache: "no-store" }),
+        ]);
       if (usersRes.ok) {
         const data = await usersRes.json();
         setUsers(data.users || []);
+      }
+      if (sessionsRes.ok) {
+        const sessData = await sessionsRes.json();
+        setSessions(sessData.sessions || []);
       }
       if (cacheRes.ok) {
         const cacheData = await cacheRes.json();
@@ -201,6 +222,20 @@ export function AdminPanelView({
 
   useEffect(() => {
     loadPanelData();
+  }, [loadPanelData]);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") {
+        loadPanelData();
+      }
+    };
+    const interval = setInterval(refresh, 10000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [loadPanelData]);
 
   // Tab 1: Excel Paste & CSV
@@ -312,7 +347,7 @@ export function AdminPanelView({
     if (parsedRows.length === 0) return;
     setConfirmState({
       title: "Confirm Bulk Student Import",
-      description: `Import ${parsedRows.length} student record(s) into the partitioned Student database? Existing duplicates will be skipped.`,
+      description: `Import ${parsedRows.length} student record(s) into the Student database? Existing duplicates will be skipped.`,
       confirmLabel: `Import ${parsedRows.length} Students`,
       onConfirm: async () => {
         const res = await fetch("/api/admin/students", {
@@ -420,22 +455,86 @@ export function AdminPanelView({
     });
   };
 
-  // Tab 3: Database Explorer (Filter-First)
-  const runDbFilterQuery = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  // Tab 3: Session Revocation Actions
+  const requestRevokeSession = (s: ActiveSessionRow) => {
+    setConfirmState({
+      title: "Revoke Device Access",
+      description: `Immediately invalidate the session key for "${s.username}" (${s.role}) on ${s.deviceName} [${s.ipAddress}]? That device will be logged out at once.`,
+      confirmLabel: "Revoke Key",
+      destructive: true,
+      onConfirm: async () => {
+        const res = await fetch(
+          `/api/admin/sessions?id=${encodeURIComponent(s.id)}`,
+          { method: "DELETE" }
+        );
+        if (res.ok) {
+          showBanner(
+            "success",
+            `Revoked access for "${s.username}" on ${s.deviceName}.`
+          );
+          await loadPanelData();
+        } else {
+          const data = await res.json();
+          showBanner("error", data.error || "Failed to revoke session");
+        }
+      },
+    });
+  };
+
+  const requestRevokeOtherSessions = () => {
+    setConfirmState({
+      title: "Sign Out All Other Devices",
+      description:
+        "Immediately revoke every active login session across the college except your current browser device?",
+      confirmLabel: "Revoke All Others",
+      destructive: true,
+      onConfirm: async () => {
+        const res = await fetch("/api/admin/sessions", { method: "POST" });
+        const data = await res.json();
+        if (res.ok) {
+          showBanner(
+            "success",
+            `Revoked ${data.revokedCount ?? 0} other active session(s).`
+          );
+          await loadPanelData();
+        } else {
+          showBanner("error", data.error || "Failed to revoke sessions");
+        }
+      },
+    });
+  };
+
+  // Tab 4: Database Explorer (Contextual Queries)
+  const executeDbQuery = async (overrides?: {
+    table?: DbTableName;
+    department?: string;
+    batchYear?: string;
+    dateKey?: string;
+    role?: string;
+    search?: string;
+  }) => {
+    const t = overrides?.table ?? dbTable;
+    const deptVal = overrides?.department ?? dbDept;
+    const batchVal = overrides?.batchYear ?? dbBatch;
+    const dateVal = overrides?.dateKey ?? dbDateKey;
+    const roleVal = overrides?.role ?? dbRole;
+    const searchVal = overrides?.search ?? dbSearch;
+
     setDbError("");
     setDbLoading(true);
     setDbEditIndex(null);
     try {
       const params = new URLSearchParams({
-        table: dbTable,
-        ...(dbDept !== "ALL" ? { department: dbDept } : {}),
-        ...(dbBatch.trim() ? { batchYear: dbBatch.trim() } : {}),
-        ...(dbDateKey.trim() ? { dateKey: dbDateKey.trim() } : {}),
-        ...(dbRole !== "ALL" ? { role: dbRole } : {}),
-        ...(dbSearch.trim() ? { search: dbSearch.trim() } : {}),
+        table: t,
+        ...(deptVal !== "ALL" ? { department: deptVal } : {}),
+        ...(batchVal.trim() ? { batchYear: batchVal.trim() } : {}),
+        ...(dateVal.trim() ? { dateKey: dateVal.trim() } : {}),
+        ...(roleVal !== "ALL" ? { role: roleVal } : {}),
+        ...(searchVal.trim() ? { search: searchVal.trim() } : {}),
       });
-      const res = await fetch(`/api/admin/db?${params.toString()}`);
+      const res = await fetch(`/api/admin/db?${params.toString()}`, {
+        cache: "no-store",
+      });
       const data = await res.json();
       if (!res.ok) {
         setDbRows([]);
@@ -445,6 +544,56 @@ export function AdminPanelView({
       setDbRows(data.rows || []);
     } finally {
       setDbLoading(false);
+    }
+  };
+
+  const runDbFilterQuery = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    await executeDbQuery();
+  };
+
+  const handleDbTableChange = (nextTable: DbTableName) => {
+    setDbTable(nextTable);
+    setDbRows([]);
+    setDbError("");
+    setDbEditIndex(null);
+
+    const todayKey = getISTParts().dateKey;
+    const nextDept =
+      nextTable === "Student" ||
+      nextTable === "GraduatedStudent" ||
+      nextTable === "LateEntry" ||
+      nextTable === "User" ||
+      nextTable === "Department"
+        ? dbDept
+        : "ALL";
+    const nextBatch =
+      nextTable === "Student" || nextTable === "GraduatedStudent"
+        ? dbBatch
+        : "";
+    const nextDate = nextTable === "LateEntry" ? todayKey : "";
+    const nextRole = nextTable === "User" ? dbRole : "ALL";
+
+    setDbDept(nextDept);
+    setDbBatch(nextBatch);
+    setDbDateKey(nextDate);
+    setDbRole(nextRole);
+
+    if (
+      nextTable === "AuditLog" ||
+      nextTable === "Department" ||
+      nextTable === "Tenant" ||
+      nextTable === "User" ||
+      nextTable === "LateEntry"
+    ) {
+      executeDbQuery({
+        table: nextTable,
+        department: nextDept,
+        batchYear: nextBatch,
+        dateKey: nextDate,
+        role: nextRole,
+        search: dbSearch,
+      });
     }
   };
 
@@ -584,7 +733,7 @@ export function AdminPanelView({
   const requestRestoreBatch = (b: BatchCount) => {
     setConfirmState({
       title: `Restore ${b.batchYear} Batch?`,
-      description: `Restore ${b.count} student(s) from ${b.batchYear} back into the active partitioned Student table?`,
+      description: `Restore ${b.count} student(s) from ${b.batchYear} back into the active Student table?`,
       confirmLabel: "Restore Batch",
       onConfirm: async () => {
         const res = await fetch("/api/admin/students/restore-batch", {
@@ -648,37 +797,25 @@ export function AdminPanelView({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
-            College Admin Control Panel
+            Super Admin Control Panel
           </h1>
           <p className="mt-0.5 text-xs text-[#3F3F46]">
-            Isolated college workspace · Code:{" "}
-            <code className="font-mono font-semibold text-[#09090B]">
-              {tenantSlug}
-            </code>{" "}
-            · Plan:{" "}
-            <span className="font-semibold text-[#09090B]">{plan}</span>
+            Student directory, access control, device sessions &amp; campus settings
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              const url = `${window.location.origin}/login?college=${encodeURIComponent(
-                tenantSlug
-              )}`;
-              navigator.clipboard?.writeText(url).catch(() => {});
-              showBanner("success", `Copied college login link: ${url}`);
-            }}
+            onClick={() => loadPanelData()}
             className="btn-white inline-flex h-8 items-center gap-1.5 px-3 text-xs"
-            title="Copy direct college login link"
+            title="Refresh data"
           >
-            <Copy className="h-3.5 w-3.5" />
-            <span>Copy Login Link</span>
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Refresh</span>
           </button>
           {studentCount !== null && (
-            <span className="rounded-full border border-[#E5E7EB] bg-white px-3 py-1 text-xs font-mono text-[#09090B]">
-              {studentCount} / {maxStudents} Students · {users.length} /{" "}
-              {maxUsers} Users
+            <span className="rounded-full border border-[#E5E7EB] bg-white px-3 py-1 text-xs font-mono font-medium text-[#09090B]">
+              {studentCount} Active Students
             </span>
           )}
         </div>
@@ -706,6 +843,11 @@ export function AdminPanelView({
         {[
           { id: "students" as const, icon: Upload, label: "Student Upload" },
           { id: "users" as const, icon: Users, label: "Staff & Users" },
+          {
+            id: "sessions" as const,
+            icon: Laptop,
+            label: `Devices (${sessions.length})`,
+          },
           { id: "database" as const, icon: Database, label: "Database Explorer" },
           { id: "settings" as const, icon: Settings, label: "Settings & Archive" },
         ].map(({ id, icon: Icon, label }) => (
@@ -1043,18 +1185,132 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Tab 3: Database Explorer (Filter-Only Full DB Control) */}
+      {/* Tab 3: Logged-In Devices & Remote Session Revocation */}
+      {activeTab === "sessions" && (
+        <div className="bw-card overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] px-4 py-3.5">
+            <div>
+              <h2 className="text-sm font-semibold text-[#09090B]">
+                Active Logged-In Devices ({sessions.length})
+              </h2>
+              <p className="text-xs text-[#3F3F46]">
+                Inspect active login keys and immediately revoke access from any
+                unrecognized or unauthorized device
+              </p>
+            </div>
+            {sessions.filter((s) => !s.isCurrent).length > 0 && (
+              <button
+                type="button"
+                onClick={requestRevokeOtherSessions}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 text-xs font-medium text-red-700 hover:bg-red-100"
+              >
+                <ShieldOff className="h-3.5 w-3.5" />
+                <span>Sign Out All Other Devices</span>
+              </button>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                  <th className="px-4 py-3 font-medium">Account</th>
+                  <th className="px-4 py-3 font-medium">Device / Browser</th>
+                  <th className="px-4 py-3 font-medium">IP Address</th>
+                  <th className="px-4 py-3 font-medium">Last Active</th>
+                  <th className="px-4 py-3 font-medium text-right">
+                    Access Key
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {sessions.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={5}
+                      className="px-4 py-8 text-center text-xs text-[#3F3F46]"
+                    >
+                      No active device sessions recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  sessions.map((s) => {
+                    const isMobile = /Android|iPhone|iPad/i.test(s.deviceName);
+                    return (
+                      <tr key={s.id} className="hover:bg-[#FAFAFA]">
+                        <td className="px-4 py-3">
+                          <div className="font-mono font-medium text-[#09090B]">
+                            {s.username}
+                          </div>
+                          <div className="mt-0.5 text-xs text-[#3F3F46]">
+                            {s.role}
+                            {s.department ? ` · ${s.department}` : ""}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2 font-medium text-[#09090B]">
+                            {isMobile ? (
+                              <Smartphone className="h-4 w-4 text-[#3F3F46] shrink-0" />
+                            ) : (
+                              <Laptop className="h-4 w-4 text-[#3F3F46] shrink-0" />
+                            )}
+                            <span>{s.deviceName}</span>
+                            {s.isCurrent && (
+                              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                                This Device
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                          {s.ipAddress}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                          {new Date(s.lastSeenAt).toLocaleString()}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          {s.isCurrent ? (
+                            <span className="text-xs font-medium text-[#3F3F46]">
+                              Active
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => requestRevokeSession(s)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-medium text-red-700 hover:bg-red-100"
+                            >
+                              <ShieldOff className="h-3.5 w-3.5" />
+                              <span>Revoke Key</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: Database Explorer (Contextual Full DB Control) */}
       {activeTab === "database" && (
         <div className="space-y-4">
           <form onSubmit={runDbFilterQuery} className="bw-card p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-[#09090B]">
-                  Database Explorer (Filter Required)
+                  Database Explorer
                 </h2>
                 <p className="text-xs text-[#3F3F46]">
-                  Inspect, edit, or delete records from any table by applying at
-                  least one filter
+                  {dbTable === "AuditLog"
+                    ? "Immutable activity history (latest 100 entries, read-only)"
+                    : dbTable === "Tenant"
+                    ? "Active campus profile and code mappings"
+                    : dbTable === "User" || dbTable === "Department"
+                    ? "Select optional filters to inspect records"
+                    : "Apply at least one filter below to query records cleanly"}
                 </p>
               </div>
               <button
@@ -1063,106 +1319,124 @@ export function AdminPanelView({
                 className="btn-black inline-flex h-9 items-center gap-1.5 px-4 text-xs"
               >
                 <Search className="h-3.5 w-3.5" />
-                <span>{dbLoading ? "Querying..." : "Query Filtered Rows"}</span>
+                <span>{dbLoading ? "Loading..." : "Query Records"}</span>
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
-              <div>
+            <div className="flex flex-wrap items-end gap-2.5">
+              <div className="min-w-[190px] flex-1 sm:flex-none sm:w-52">
                 <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
                   Table
                 </label>
                 <select
                   value={dbTable}
-                  onChange={(e) => {
-                    setDbTable(e.target.value as DbTableName);
-                    setDbRows([]);
-                    setDbError("");
-                  }}
+                  onChange={(e) =>
+                    handleDbTableChange(e.target.value as DbTableName)
+                  }
                   className="bw-input h-9 w-full px-2.5 text-xs font-medium"
                 >
-                  <option value="Student">Student (Partitioned)</option>
-                  <option value="GraduatedStudent">GraduatedStudent</option>
-                  <option value="LateEntry">LateEntry</option>
-                  <option value="User">User</option>
-                  <option value="Department">Department</option>
-                  <option value="AuditLog">AuditLog</option>
-                  <option value="Tenant">Tenant (This College)</option>
+                  <option value="Student">Students</option>
+                  <option value="GraduatedStudent">Passed-Out Students</option>
+                  <option value="LateEntry">Late Entries</option>
+                  <option value="User">Staff &amp; Accounts</option>
+                  <option value="Department">Departments</option>
+                  <option value="AuditLog">Activity &amp; Audit Log</option>
+                  <option value="Tenant">Campus Profile</option>
                 </select>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
-                  Department
-                </label>
-                <select
-                  value={dbDept}
-                  onChange={(e) => setDbDept(e.target.value)}
-                  className="bw-input h-9 w-full px-2.5 text-xs"
-                >
-                  <option value="ALL">All Departments</option>
-                  {deptOptions.map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {(dbTable === "Student" ||
+                dbTable === "GraduatedStudent" ||
+                dbTable === "LateEntry" ||
+                dbTable === "User" ||
+                dbTable === "Department") && (
+                <div className="min-w-[160px] flex-1 sm:flex-none sm:w-44">
+                  <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                    Department
+                  </label>
+                  <select
+                    value={dbDept}
+                    onChange={(e) => setDbDept(e.target.value)}
+                    className="bw-input h-9 w-full px-2.5 text-xs"
+                  >
+                    <option value="ALL">All Departments</option>
+                    {deptOptions.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
-                  Batch Year
-                </label>
-                <input
-                  type="number"
-                  value={dbBatch}
-                  onChange={(e) => setDbBatch(e.target.value)}
-                  placeholder="e.g. 2024"
-                  className="bw-input h-9 w-full px-2.5 font-mono text-xs"
-                />
-              </div>
+              {(dbTable === "Student" || dbTable === "GraduatedStudent") && (
+                <div className="min-w-[120px] flex-1 sm:flex-none sm:w-32">
+                  <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                    Batch Year
+                  </label>
+                  <input
+                    type="number"
+                    value={dbBatch}
+                    onChange={(e) => setDbBatch(e.target.value)}
+                    placeholder="e.g. 2024"
+                    className="bw-input h-9 w-full px-2.5 font-mono text-xs"
+                  />
+                </div>
+              )}
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
-                  Date (YYYY-MM-DD)
-                </label>
-                <input
-                  type="date"
-                  value={dbDateKey}
-                  onChange={(e) => setDbDateKey(e.target.value)}
-                  className="bw-input h-9 w-full px-2.5 font-mono text-xs"
-                />
-              </div>
+              {dbTable === "LateEntry" && (
+                <div className="min-w-[150px] flex-1 sm:flex-none sm:w-40">
+                  <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                    Date
+                  </label>
+                  <input
+                    type="date"
+                    value={dbDateKey}
+                    onChange={(e) => setDbDateKey(e.target.value)}
+                    className="bw-input h-9 w-full px-2.5 font-mono text-xs"
+                  />
+                </div>
+              )}
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
-                  Role (Users)
-                </label>
-                <select
-                  value={dbRole}
-                  onChange={(e) => setDbRole(e.target.value)}
-                  className="bw-input h-9 w-full px-2.5 text-xs"
-                >
-                  <option value="ALL">All Roles</option>
-                  <option value="SECURITY">SECURITY</option>
-                  <option value="STAFF">STAFF</option>
-                  <option value="DEAN">DEAN</option>
-                  <option value="SUPER_ADMIN">SUPER_ADMIN</option>
-                </select>
-              </div>
+              {dbTable === "User" && (
+                <div className="min-w-[150px] flex-1 sm:flex-none sm:w-40">
+                  <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                    Role
+                  </label>
+                  <select
+                    value={dbRole}
+                    onChange={(e) => setDbRole(e.target.value)}
+                    className="bw-input h-9 w-full px-2.5 text-xs"
+                  >
+                    <option value="ALL">All Roles</option>
+                    <option value="SECURITY">SECURITY</option>
+                    <option value="STAFF">STAFF</option>
+                    <option value="DEAN">DEAN</option>
+                    <option value="SUPER_ADMIN">SUPER_ADMIN</option>
+                  </select>
+                </div>
+              )}
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
-                  Search Keyword
-                </label>
-                <input
-                  type="text"
-                  value={dbSearch}
-                  onChange={(e) => setDbSearch(e.target.value)}
-                  placeholder="Reg No, Name, Action..."
-                  className="bw-input h-9 w-full px-2.5 text-xs"
-                />
-              </div>
+              {dbTable !== "Tenant" && (
+                <div className="min-w-[180px] flex-1">
+                  <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                    Search Keyword
+                  </label>
+                  <input
+                    type="text"
+                    value={dbSearch}
+                    onChange={(e) => setDbSearch(e.target.value)}
+                    placeholder={
+                      dbTable === "AuditLog"
+                        ? "Search actor or action..."
+                        : dbTable === "User"
+                        ? "Search username..."
+                        : "Reg No, Name..."
+                    }
+                    className="bw-input h-9 w-full px-2.5 text-xs"
+                  />
+                </div>
+              )}
             </div>
 
             {dbError && (
@@ -1197,8 +1471,10 @@ export function AdminPanelView({
                   {dbRows.length === 0 ? (
                     <tr>
                       <td className="px-4 py-10 text-center text-xs text-[#3F3F46]">
-                        Select a table, apply at least one filter above, and
-                        click &ldquo;Query Filtered Rows&rdquo;.
+                        {dbTable === "Student" ||
+                        dbTable === "GraduatedStudent"
+                          ? "Select filters above and click \"Query Records\" to view rows."
+                          : "No matching records found."}
                       </td>
                     </tr>
                   ) : (
@@ -1235,6 +1511,12 @@ export function AdminPanelView({
                                     }
                                     className="bw-input h-7 w-full px-2 text-xs"
                                   />
+                                ) : col === "minutesLate" &&
+                                  typeof val === "number" ? (
+                                  formatLateDuration(val)
+                                ) : col === "entryReason" &&
+                                  typeof val === "string" ? (
+                                  formatEntryReason(val)
                                 ) : typeof val === "object" && val !== null ? (
                                   JSON.stringify(val)
                                 ) : (

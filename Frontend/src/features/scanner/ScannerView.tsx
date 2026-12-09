@@ -20,8 +20,11 @@ import {
 } from "lucide-react";
 import {
   calculateMinutesLate,
+  EntryReasonCode,
   extractRegNoFromQR,
   formatCutoffDisplay,
+  formatEntryReason,
+  formatLateDuration,
   formatYearLabel,
   getISTParts,
   parseRegisterNumber,
@@ -44,6 +47,7 @@ export interface TodayEntry {
   timestamp: string;
   dateKey: string;
   minutesLate: number;
+  entryReason?: string;
   recordedBy: string;
 }
 
@@ -55,6 +59,7 @@ interface QueuedEntry {
   timestamp: string;
   dateKey: string;
   minutesLate: number;
+  entryReason?: EntryReasonCode;
 }
 
 interface ToastState {
@@ -63,7 +68,7 @@ interface ToastState {
 }
 
 interface ScannerViewProps {
-  tenantId: string;
+  cacheScope: string;
   username: string;
   cutoffTime: string;
   deptMap: Record<string, string>;
@@ -153,15 +158,15 @@ function playBeepAndBuzz(type: "success" | "duplicate" | "error") {
 }
 
 export function ScannerView({
-  tenantId,
+  cacheScope,
   username,
   cutoffTime: initialCutoff,
   deptMap: initialDeptMap,
   initialTodayKey,
 }: ScannerViewProps) {
-  const idbStudentsKey = `gatepass_students_${tenantId}_v3`;
-  const idbQueueKey = `gatepass_offline_queue_${tenantId}_v3`;
-  const idbConfigKey = `gatepass_config_${tenantId}_v3`;
+  const idbStudentsKey = `gatepass_students_${cacheScope}_v3`;
+  const idbQueueKey = `gatepass_offline_queue_${cacheScope}_v3`;
+  const idbConfigKey = `gatepass_config_${cacheScope}_v3`;
   const [istClock, setIstClock] = useState("");
   const [todayDateKey, setTodayDateKey] = useState(initialTodayKey);
   const [cutoffTime, setCutoffTime] = useState(initialCutoff);
@@ -188,6 +193,9 @@ export function ScannerView({
   const [zoomLevel, setZoomLevel] = useState(1);
 
   const [manualRegNo, setManualRegNo] = useState("");
+  const [manualReason, setManualReason] = useState<"NO_ID_CARD" | "DAMAGED_QR">(
+    "NO_ID_CARD"
+  );
   const [submittingManual, setSubmittingManual] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -377,19 +385,38 @@ export function ScannerView({
     const onOnline = () => {
       setIsOnline(true);
       flushOfflineQueue();
+      loadCacheAndToday();
     };
     const onOffline = () => setIsOnline(false);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && navigator.onLine) {
+        flushOfflineQueue();
+        loadCacheAndToday();
+      }
+    };
+
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
-    const interval = setInterval(() => {
+    document.addEventListener("visibilitychange", onVisibility);
+
+    // Real-time queue auto-sync every 5s + live directory/entries refresh every 10s
+    const syncTimer = setInterval(() => {
       if (navigator.onLine) flushOfflineQueue();
-    }, 30000);
+    }, 5000);
+    const refreshTimer = setInterval(() => {
+      if (document.visibilityState === "visible" && navigator.onLine) {
+        loadCacheAndToday();
+      }
+    }, 10000);
+
     return () => {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
-      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+      clearInterval(syncTimer);
+      clearInterval(refreshTimer);
     };
-  }, [flushOfflineQueue]);
+  }, [flushOfflineQueue, loadCacheAndToday]);
 
   const queueOffline = useCallback(
     async (
@@ -399,7 +426,8 @@ export function ScannerView({
       yearOfStudy: number,
       minutesLate: number,
       now: Date,
-      dateKey: string
+      dateKey: string,
+      entryReason: EntryReasonCode
     ) => {
       const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
       const dup = queue.find((q) => q.regNo === regNo && q.dateKey === dateKey);
@@ -421,6 +449,7 @@ export function ScannerView({
         timestamp: now.toISOString(),
         dateKey,
         minutesLate,
+        entryReason,
       };
       const nextQueue = [...queue, item];
       await set(idbQueueKey, nextQueue);
@@ -439,14 +468,14 @@ export function ScannerView({
         type: "success",
         message: `${studentName} • ${department} ${formatYearLabel(
           yearOfStudy
-        )} • ${minutesLate} mins late (Queued)`,
+        )} • ${formatLateDuration(minutesLate)} late (Queued)`,
       });
     },
     [idbQueueKey, showToast, username]
   );
 
   const recordByRegNo = useCallback(
-    async (regNo: string) => {
+    async (regNo: string, entryReason: EntryReasonCode = "QR_SCAN") => {
       const now = new Date();
       const { dateKey } = getISTParts(now);
 
@@ -486,7 +515,8 @@ export function ScannerView({
           yearOfStudy,
           minutesLate,
           now,
-          dateKey
+          dateKey,
+          entryReason
         );
         return;
       }
@@ -495,7 +525,11 @@ export function ScannerView({
         const res = await fetch("/api/attendance", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ regNo, timestamp: now.toISOString() }),
+          body: JSON.stringify({
+            regNo,
+            timestamp: now.toISOString(),
+            entryReason,
+          }),
         });
 
         const data = await res.json();
@@ -524,9 +558,9 @@ export function ScannerView({
           type: "success",
           message: `${created.studentName} • ${
             created.department
-          } ${formatYearLabel(created.yearOfStudy)} • ${
+          } ${formatYearLabel(created.yearOfStudy)} • ${formatLateDuration(
             created.minutesLate
-          } mins late`,
+          )} late`,
         });
       } catch {
         await queueOffline(
@@ -536,7 +570,8 @@ export function ScannerView({
           yearOfStudy,
           minutesLate,
           now,
-          dateKey
+          dateKey,
+          entryReason
         );
       }
     },
@@ -724,7 +759,7 @@ export function ScannerView({
     }
     setSubmittingManual(true);
     try {
-      await recordByRegNo(cleaned);
+      await recordByRegNo(cleaned, manualReason);
       setManualRegNo("");
     } finally {
       setSubmittingManual(false);
@@ -743,7 +778,8 @@ export function ScannerView({
       "Student Name",
       "Department",
       "Year",
-      "Minutes Late",
+      "Late Duration",
+      "Entry Mode",
     ];
     const rows = entries.map((e) => [
       excelText(e.dateKey),
@@ -752,7 +788,8 @@ export function ScannerView({
       e.studentName,
       e.department,
       formatYearLabel(e.yearOfStudy),
-      e.minutesLate,
+      formatLateDuration(e.minutesLate),
+      formatEntryReason(e.entryReason),
     ]);
     downloadCsv(`Late_Attendance_${todayDateKey}.csv`, headers, rows);
   };
@@ -970,12 +1007,39 @@ export function ScannerView({
                   Manual Register Number
                 </h2>
                 <p className="text-xs sm:text-xs text-[#3F3F46]">
-                  For damaged QR or lost ID card
+                  Select reason and enter 12-digit Register No
                 </p>
               </div>
             </div>
 
             <form onSubmit={handleManualSubmit} className="mt-3 space-y-2.5">
+              <div>
+                <span className="mb-1.5 block text-xs font-medium text-[#3F3F46]">
+                  Reason for Manual Entry
+                </span>
+                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-1">
+                  {(
+                    [
+                      ["NO_ID_CARD", "No ID Card"],
+                      ["DAMAGED_QR", "Damaged / Unreadable QR"],
+                    ] as const
+                  ).map(([code, label]) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => setManualReason(code)}
+                      className={`rounded-md px-2.5 py-2 text-xs font-medium transition-all ${
+                        manualReason === code
+                          ? "bg-[#09090B] text-white shadow-sm"
+                          : "text-[#3F3F46] hover:text-[#09090B]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <input
                 id="manual-reg-input"
                 type="text"
@@ -1076,19 +1140,26 @@ export function ScannerView({
                       {entry.regNo}
                     </td>
                     <td className="px-3 sm:px-4 py-2.5 font-medium text-[#09090B]">
-                      {entry.studentName === "UNREGISTERED" ? (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
-                          UNREGISTERED
-                        </span>
-                      ) : (
-                        entry.studentName
-                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {entry.studentName === "UNREGISTERED" ? (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                            UNREGISTERED
+                          </span>
+                        ) : (
+                          <span>{entry.studentName}</span>
+                        )}
+                        {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
+                          <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#3F3F46]">
+                            {formatEntryReason(entry.entryReason)}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="whitespace-nowrap px-3 sm:px-4 py-2.5 text-[#3F3F46]">
                       {entry.department} · {formatYearLabel(entry.yearOfStudy)}
                     </td>
                     <td className="whitespace-nowrap px-3 sm:px-4 py-2.5 text-right font-mono font-medium text-[#09090B]">
-                      {entry.minutesLate}m
+                      {formatLateDuration(entry.minutesLate)}
                     </td>
                   </tr>
                 ))

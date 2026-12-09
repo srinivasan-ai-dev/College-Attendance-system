@@ -1,18 +1,25 @@
 import bcrypt from "bcryptjs";
 import { Role } from "@prisma/client";
-import { prisma } from "../../Database/client";
+import { invalidateSessionCache, prisma } from "../../Database/client";
 import {
   getHomeRouteForRole,
+  parseDeviceName,
   signAuthToken,
   UserRole,
 } from "../shared/authMiddleware";
 import { ServiceError } from "../shared/httpServer";
 
+export interface LoginClientMeta {
+  userAgent?: string | null;
+  ipAddress?: string | null;
+}
+
 export const authService = {
   async authenticate(
     usernameRaw: string,
     password: string,
-    tenantSlugRaw?: string
+    tenantSlugRaw?: string,
+    meta?: LoginClientMeta
   ) {
     const username = usernameRaw.trim();
     const slug = (tenantSlugRaw || "").trim().toLowerCase();
@@ -87,10 +94,7 @@ export const authService = {
       });
 
       if (candidates.length > 1) {
-        throw new ServiceError(
-          `Multiple accounts use '${username}'. Enter your College Code (or 'platform' for CEO).`,
-          400
-        );
+        throw new ServiceError("Please enter your Campus Code to sign in.", 400);
       }
       matchedUser = candidates[0] || null;
     }
@@ -106,11 +110,11 @@ export const authService = {
 
     if (matchedUser.role !== Role.CEO) {
       if (!matchedUser.tenant) {
-        throw new ServiceError("User is not linked to a valid college", 403);
+        throw new ServiceError("Account is not assigned to an active campus", 403);
       }
       if (!matchedUser.tenant.isActive) {
         throw new ServiceError(
-          "This college workspace is suspended. Contact platform administrator.",
+          "This campus portal is temporarily suspended. Contact administrator.",
           403
         );
       }
@@ -119,11 +123,23 @@ export const authService = {
         matchedUser.tenant.expiresAt.getTime() <= Date.now()
       ) {
         throw new ServiceError(
-          "This college subscription has expired. Contact platform administrator.",
+          "This campus subscription has expired. Contact administrator.",
           403
         );
       }
     }
+
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const session = await prisma.session.create({
+      data: {
+        tenantId: matchedUser.tenantId,
+        userId: matchedUser.id,
+        deviceName: parseDeviceName(meta?.userAgent),
+        userAgent: meta?.userAgent ? meta.userAgent.slice(0, 300) : null,
+        ipAddress: meta?.ipAddress ? meta.ipAddress.slice(0, 64) : null,
+        expiresAt,
+      },
+    });
 
     const role = matchedUser.role as UserRole;
     const token = await signAuthToken({
@@ -133,6 +149,7 @@ export const authService = {
       department: matchedUser.department,
       tenantId: matchedUser.tenantId,
       tenantSlug: matchedUser.tenant?.slug ?? null,
+      sessionId: session.id,
     });
 
     return {
@@ -142,10 +159,20 @@ export const authService = {
         username: matchedUser.username,
         role,
         department: matchedUser.department,
-        tenantId: matchedUser.tenantId,
         tenantSlug: matchedUser.tenant?.slug ?? null,
       },
       redirectTo: getHomeRouteForRole(role),
     };
+  },
+
+  async revokeCurrentSession(sessionId?: string | null) {
+    if (!sessionId) return;
+    await prisma.session
+      .updateMany({
+        where: { id: sessionId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      })
+      .catch(() => {});
+    invalidateSessionCache(sessionId);
   },
 };

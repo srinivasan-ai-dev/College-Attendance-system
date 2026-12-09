@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Download,
   Users,
@@ -10,8 +10,15 @@ import {
   Trash2,
   UserPlus,
   RefreshCw,
+  BarChart3,
+  TrendingUp,
 } from "lucide-react";
-import { formatYearLabel, getISTParts } from "@backend/shared/auParser";
+import {
+  formatEntryReason,
+  formatLateDuration,
+  formatYearLabel,
+  getISTParts,
+} from "@backend/shared/auParser";
 import { downloadCsv, excelText } from "@/lib/csvExport";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 import type { ReportEntry } from "@/features/staff-dashboard/StaffDashboardView";
@@ -24,6 +31,13 @@ interface DeanOverviewViewProps {
 type DateRange = "today" | "7d" | "30d";
 type YearFilter = "all" | "1" | "2" | "3" | "4";
 type SortBy = "recent" | "repeats";
+
+interface TrendPoint {
+  key: string;
+  label: string;
+  count: number;
+  avgMinutes: number;
+}
 
 export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   const [range, setRange] = useState<DateRange>("today");
@@ -41,13 +55,12 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   });
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [hoveredTrendKey, setHoveredTrendKey] = useState<string | null>(null);
 
-  // Resolve UNREGISTERED to Student DB modal (SUPER_ADMIN)
   const [resolvingEntry, setResolvingEntry] = useState<ReportEntry | null>(null);
   const [resolveName, setResolveName] = useState("");
   const [resolving, setResolving] = useState(false);
 
-  // Confirmation modal for sensitive actions
   const [confirmState, setConfirmState] = useState<{
     title: string;
     description: string;
@@ -94,14 +107,18 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
     fetchReport(false);
   }, [fetchReport]);
 
-  // Auto-refresh every 10 seconds while tab is active
   useEffect(() => {
-    const interval = setInterval(() => {
+    const refresh = () => {
       if (document.visibilityState === "visible") {
         fetchReport(true);
       }
-    }, 10000);
-    return () => clearInterval(interval);
+    };
+    const interval = setInterval(refresh, 10000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [fetchReport]);
 
   const flashStatus = (msg: string) => {
@@ -174,7 +191,8 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
       "Student Name",
       "Department",
       "Year",
-      "Minutes Late",
+      "Late Duration",
+      "Entry Mode",
       "Repeat Count",
     ];
     const rows = entries.map((e) => [
@@ -184,13 +202,126 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
       e.studentName,
       e.department,
       formatYearLabel(e.yearOfStudy),
-      e.minutesLate,
+      formatLateDuration(e.minutesLate),
+      formatEntryReason(e.entryReason),
       e.repeatCount ?? 1,
     ]);
     downloadCsv(`College_Master_Late_Report_${todayKey}.csv`, headers, rows);
   };
 
-  const deptEntries = Object.entries(deptCounts).sort((a, b) => b[1] - a[1]);
+  const deptEntries = useMemo(
+    () => Object.entries(deptCounts).sort((a, b) => b[1] - a[1]),
+    [deptCounts]
+  );
+
+  const totalDeptCount = useMemo(
+    () => deptEntries.reduce((acc, [, c]) => acc + c, 0),
+    [deptEntries]
+  );
+
+  // Build adaptive trend series: arrival half-hour slots for Today, daily timeline for 7d / 30d
+  const trendData = useMemo<{
+    points: TrendPoint[];
+    peakLabel: string;
+    peakCount: number;
+    severity: { under15: number; m16to30: number; m31to60: number; over1hr: number };
+    reasons: { qr: number; noId: number; damagedQr: number };
+  }>(() => {
+    const severity = { under15: 0, m16to30: 0, m31to60: 0, over1hr: 0 };
+    const reasons = { qr: 0, noId: 0, damagedQr: 0 };
+
+    for (const e of entries) {
+      if (e.minutesLate <= 15) severity.under15 += 1;
+      else if (e.minutesLate <= 30) severity.m16to30 += 1;
+      else if (e.minutesLate <= 60) severity.m31to60 += 1;
+      else severity.over1hr += 1;
+
+      if (e.entryReason === "NO_ID_CARD") reasons.noId += 1;
+      else if (e.entryReason === "DAMAGED_QR") reasons.damagedQr += 1;
+      else reasons.qr += 1;
+    }
+
+    const points: TrendPoint[] = [];
+
+    if (range === "today") {
+      // Group into 30-min arrival slots in IST across active hours (default 08:30 to 11:30 or detected range)
+      const buckets = new Map<string, { count: number; totalMins: number }>();
+      let minSlot = 17; // 08:30
+      let maxSlot = 23; // 11:30
+
+      for (const e of entries) {
+        const { hour, minute } = getISTParts(new Date(e.timestamp));
+        const slotIdx = hour * 2 + (minute >= 30 ? 1 : 0);
+        if (slotIdx < minSlot) minSlot = slotIdx;
+        if (slotIdx > maxSlot) maxSlot = slotIdx;
+        const key = String(slotIdx);
+        const cur = buckets.get(key) || { count: 0, totalMins: 0 };
+        cur.count += 1;
+        cur.totalMins += e.minutesLate;
+        buckets.set(key, cur);
+      }
+
+      // Limit wide day spreads cleanly to max 14 contiguous slots when populated
+      if (maxSlot - minSlot > 13) {
+        minSlot = Math.max(0, maxSlot - 13);
+      }
+
+      for (let s = minSlot; s <= maxSlot; s++) {
+        const h24 = Math.floor(s / 2);
+        const min = s % 2 === 0 ? "00" : "30";
+        const period = h24 >= 12 ? "p" : "a";
+        const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+        const label = `${h12}:${min}${period}`;
+        const bucket = buckets.get(String(s));
+        points.push({
+          key: String(s),
+          label,
+          count: bucket?.count || 0,
+          avgMinutes: bucket ? Math.round(bucket.totalMins / bucket.count) : 0,
+        });
+      }
+    } else {
+      const days = range === "7d" ? 7 : 30;
+      const now = Date.now();
+      const byDate = new Map<string, { count: number; totalMins: number }>();
+      for (const e of entries) {
+        const cur = byDate.get(e.dateKey) || { count: 0, totalMins: 0 };
+        cur.count += 1;
+        cur.totalMins += e.minutesLate;
+        byDate.set(e.dateKey, cur);
+      }
+
+      for (let i = days - 1; i >= 0; i--) {
+        const d = new Date(now - i * 86400000);
+        const { dateKey } = getISTParts(d);
+        const [, mm, dd] = dateKey.split("-");
+        const label = `${dd}/${mm}`;
+        const cur = byDate.get(dateKey);
+        points.push({
+          key: dateKey,
+          label,
+          count: cur?.count || 0,
+          avgMinutes: cur ? Math.round(cur.totalMins / cur.count) : 0,
+        });
+      }
+    }
+
+    let peakLabel = "—";
+    let peakCount = 0;
+    for (const p of points) {
+      if (p.count > peakCount) {
+        peakCount = p.count;
+        peakLabel = p.label;
+      }
+    }
+
+    return { points, peakLabel, peakCount, severity, reasons };
+  }, [entries, range]);
+
+  const maxTrendCount = Math.max(1, trendData.peakCount);
+  const activePoint = hoveredTrendKey
+    ? trendData.points.find((p) => p.key === hoveredTrendKey) || null
+    : null;
 
   return (
     <main className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 space-y-5">
@@ -200,7 +331,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
             College-Wide Late Attendance Overview
           </h1>
           <p className="mt-1 text-sm text-[#3F3F46]">
-            Executive summary across all departments
+            Executive summary &amp; visual analytics across all departments
           </p>
         </div>
 
@@ -265,13 +396,10 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
         <div className="bw-card p-4 flex items-center justify-between">
           <div>
             <span className="text-xs font-medium text-[#3F3F46]">
-              Average Minutes Late
+              Average Late Duration
             </span>
-            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
-              {kpis.avgMinutesLate}{" "}
-              <span className="text-xs font-sans font-normal text-[#3F3F46]">
-                mins
-              </span>
+            <p className="mt-1.5 font-mono text-xl sm:text-2xl font-semibold text-[#09090B]">
+              {formatLateDuration(kpis.avgMinutesLate)}
             </p>
           </div>
           <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
@@ -280,32 +408,213 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
         </div>
       </div>
 
-      {/* Department Breakdown Bar */}
-      {deptEntries.length > 0 && (
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          <button
-            type="button"
-            onClick={() => setDepartment("all")}
-            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
-              department === "all" ? "bg-[#09090B] text-white" : "btn-white"
-            }`}
-          >
-            All Departments
-          </button>
-          {deptEntries.map(([dept, count]) => (
-            <button
-              key={dept}
-              type="button"
-              onClick={() => setDepartment(dept === department ? "all" : dept)}
-              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
-                department === dept ? "bg-[#09090B] text-white" : "btn-white"
-              }`}
-            >
-              {dept}: <span className="font-mono font-semibold">{count}</span>
-            </button>
-          ))}
+      {/* Executive Analytics Graphs */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Interactive Department Distribution Chart */}
+        <div className="bw-card lg:col-span-5 p-5 flex flex-col justify-between">
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#09090B]">
+                <BarChart3 className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[#09090B]">
+                  Department Impact
+                </h2>
+                <p className="text-xs text-[#3F3F46]">
+                  Click a bar to filter table
+                </p>
+              </div>
+            </div>
+            {department !== "all" && (
+              <button
+                type="button"
+                onClick={() => setDepartment("all")}
+                className="btn-white h-7 px-2.5 text-xs"
+              >
+                Show All
+              </button>
+            )}
+          </div>
+
+          {deptEntries.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center py-8 text-center text-xs text-[#3F3F46]">
+              No department late data in this range yet.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {deptEntries.map(([dept, count]) => {
+                const maxCount = deptEntries[0]?.[1] || 1;
+                const widthPct = Math.max(4, Math.round((count / maxCount) * 100));
+                const sharePct =
+                  totalDeptCount > 0
+                    ? Math.round((count / totalDeptCount) * 100)
+                    : 0;
+                const isSelected = department === dept;
+                const dimmed = department !== "all" && !isSelected;
+
+                return (
+                  <button
+                    key={dept}
+                    type="button"
+                    onClick={() =>
+                      setDepartment((prev) => (prev === dept ? "all" : dept))
+                    }
+                    className={`group block w-full text-left transition-opacity ${
+                      dimmed ? "opacity-45 hover:opacity-80" : "opacity-100"
+                    }`}
+                  >
+                    <div className="mb-1 flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[#09090B]">
+                        {dept}
+                        {isSelected && (
+                          <span className="ml-1.5 rounded bg-[#09090B] px-1.5 py-0.5 text-[10px] font-medium text-white">
+                            Filtered
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono text-[#3F3F46]">
+                        <strong className="text-[#09090B]">{count}</strong> (
+                        {sharePct}%)
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full overflow-hidden rounded-full border border-[#E5E7EB] bg-[#FAFAFA]">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          isSelected
+                            ? "bg-[#09090B]"
+                            : "bg-[#27272A] group-hover:bg-[#09090B]"
+                        }`}
+                        style={{ width: `${widthPct}%` }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
-      )}
+
+        {/* Temporal Histogram + Severity & Entry Reason Distribution */}
+        <div className="bw-card lg:col-span-7 p-5 flex flex-col justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#09090B]">
+                <TrendingUp className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[#09090B]">
+                  {range === "today"
+                    ? "Arrival Time Distribution (IST)"
+                    : range === "7d"
+                    ? "7-Day Late Trend"
+                    : "30-Day Late Trend"}
+                </h2>
+                <p className="text-xs text-[#3F3F46]">
+                  {activePoint
+                    ? `${activePoint.label}: ${activePoint.count} entries${
+                        activePoint.count > 0
+                          ? ` · Avg ${formatLateDuration(activePoint.avgMinutes)}`
+                          : ""
+                      }`
+                    : trendData.peakCount > 0
+                    ? `Peak window: ${trendData.peakLabel} (${trendData.peakCount} late arrivals)`
+                    : "Live arrival histogram"}
+                </p>
+              </div>
+            </div>
+
+            {/* Entry Method Quick Summary */}
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+              <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-[#09090B]">
+                QR: {trendData.reasons.qr}
+              </span>
+              {trendData.reasons.noId > 0 && (
+                <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800">
+                  No ID: {trendData.reasons.noId}
+                </span>
+              )}
+              {trendData.reasons.damagedQr > 0 && (
+                <span className="rounded-md border border-[#D4D4D8] bg-[#FAFAFA] px-2 py-0.5 text-[#3F3F46]">
+                  Damaged QR: {trendData.reasons.damagedQr}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Interactive Bar Chart */}
+          <div className="relative mt-2 h-36 flex items-end gap-1 sm:gap-1.5 border-b border-[#E5E7EB] pb-1">
+            {trendData.points.map((pt, i) => {
+              const heightPct =
+                pt.count === 0
+                  ? 3
+                  : Math.max(10, Math.round((pt.count / maxTrendCount) * 100));
+              const isPeak =
+                pt.count > 0 && pt.count === trendData.peakCount;
+              const isHovered = hoveredTrendKey === pt.key;
+              const showTick =
+                trendData.points.length <= 10 ||
+                i === 0 ||
+                i === trendData.points.length - 1 ||
+                i % Math.ceil(trendData.points.length / 6) === 0;
+
+              return (
+                <div
+                  key={pt.key}
+                  onMouseEnter={() => setHoveredTrendKey(pt.key)}
+                  onMouseLeave={() => setHoveredTrendKey(null)}
+                  className="group relative flex h-full flex-1 flex-col items-center justify-end"
+                >
+                  {pt.count > 0 && (range !== "30d" || isPeak || isHovered) && (
+                    <span className="mb-1 font-mono text-[10px] font-semibold text-[#09090B]">
+                      {pt.count}
+                    </span>
+                  )}
+                  <div
+                    className={`w-full rounded-t transition-all duration-200 ${
+                      pt.count === 0
+                        ? "bg-[#E5E7EB]"
+                        : isHovered || isPeak
+                        ? "bg-[#09090B]"
+                        : "bg-[#52525B] group-hover:bg-[#09090B]"
+                    }`}
+                    style={{ height: `${heightPct}%` }}
+                  />
+                  <span
+                    className={`mt-1.5 block truncate font-mono text-[10px] text-[#3F3F46] ${
+                      showTick ? "opacity-100" : "opacity-0 sm:opacity-60"
+                    }`}
+                  >
+                    {showTick ? pt.label : ""}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Severity Buckets Footer */}
+          <div className="mt-3 grid grid-cols-4 gap-2 pt-1">
+            {[
+              ["≤ 15m", trendData.severity.under15],
+              ["16–30m", trendData.severity.m16to30],
+              ["31–60m", trendData.severity.m31to60],
+              ["> 1 hr", trendData.severity.over1hr],
+            ].map(([label, val]) => (
+              <div
+                key={label}
+                className="rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] px-2.5 py-1.5 text-center"
+              >
+                <span className="block text-[11px] font-medium text-[#3F3F46]">
+                  {label}
+                </span>
+                <span className="font-mono text-sm font-semibold text-[#09090B]">
+                  {val}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
 
       {/* Filter Bar */}
       <div className="bw-card flex flex-col gap-3 p-3.5 lg:flex-row lg:items-center lg:justify-between">
@@ -399,7 +708,9 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                 <th className="px-4 py-3 font-medium">Student Name</th>
                 <th className="px-4 py-3 font-medium">Department</th>
                 <th className="px-4 py-3 font-medium">Year</th>
-                <th className="px-4 py-3 font-medium text-right">Late</th>
+                <th className="px-4 py-3 font-medium text-right">
+                  Late Duration
+                </th>
                 <th className="px-4 py-3 font-medium text-right">Actions</th>
               </tr>
             </thead>
@@ -439,35 +750,40 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                         {entry.regNo}
                       </td>
                       <td className="px-4 py-3 font-medium text-[#09090B]">
-                        {isUnregistered ? (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
-                              UNREGISTERED
-                            </span>
-                            {role === "SUPER_ADMIN" && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setResolvingEntry(entry);
-                                  setResolveName("");
-                                }}
-                                className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2 py-0.5 text-xs font-medium text-[#09090B] hover:bg-[#FAFAFA]"
-                              >
-                                <UserPlus className="h-3 w-3" />
-                                <span>Add to DB</span>
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                          <>
-                            <span>{entry.studentName}</span>
-                            {(entry.repeatCount ?? 0) >= 3 && (
-                              <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                                {entry.repeatCount}x
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isUnregistered ? (
+                            <>
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                                UNREGISTERED
                               </span>
-                            )}
-                          </>
-                        )}
+                              {role === "SUPER_ADMIN" && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResolvingEntry(entry);
+                                    setResolveName("");
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2 py-0.5 text-xs font-medium text-[#09090B] hover:bg-[#FAFAFA]"
+                                >
+                                  <UserPlus className="h-3 w-3" />
+                                  <span>Add to DB</span>
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <span>{entry.studentName}</span>
+                          )}
+                          {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
+                            <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#3F3F46]">
+                              {formatEntryReason(entry.entryReason)}
+                            </span>
+                          )}
+                          {(entry.repeatCount ?? 0) >= 3 && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              {entry.repeatCount}x
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 font-medium text-[#09090B]">
                         {entry.department}
@@ -476,7 +792,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
                         {formatYearLabel(entry.yearOfStudy)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">
-                        {entry.minutesLate} min
+                        {formatLateDuration(entry.minutesLate)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">
                         <button

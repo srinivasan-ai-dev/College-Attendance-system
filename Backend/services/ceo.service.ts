@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import { Role } from "@prisma/client";
 import {
   DEFAULT_TENANT_DEPT_MAP,
+  invalidateSessionCache,
   invalidateTenantConfigCache,
   prisma,
 } from "../../Database/client";
@@ -437,10 +438,23 @@ export const ceoService = {
     }
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
-    await prisma.user.update({
-      where: { id: target.id },
-      data: { passwordHash },
+    const activeSessions = await prisma.session.findMany({
+      where: { userId: target.id, revokedAt: null },
+      select: { id: true },
     });
+
+    await Promise.all([
+      prisma.user.update({
+        where: { id: target.id },
+        data: { passwordHash },
+      }),
+      prisma.session.updateMany({
+        where: { userId: target.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
+    ]);
+
+    for (const s of activeSessions) invalidateSessionCache(s.id);
 
     const summary = `Platform CEO reset password for ${target.role} '${target.username}' at college '${target.tenant?.slug}'`;
     await Promise.all([

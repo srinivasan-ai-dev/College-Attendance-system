@@ -17,11 +17,14 @@ app.route(
     const regNo = typeof body.regNo === "string" ? body.regNo : "";
     const timestamp =
       typeof body.timestamp === "string" ? body.timestamp : undefined;
+    const entryReason =
+      typeof body.entryReason === "string" ? body.entryReason : undefined;
     const entry = await scannerService.recordLateEntry(
       user!.tenantId!,
       regNo,
       user!.username,
-      timestamp
+      timestamp,
+      entryReason
     );
     return { status: 201, data: { entry } };
   }

@@ -2,7 +2,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Download, Search, Users, AlertCircle, Clock, X, RefreshCw } from "lucide-react";
-import { formatYearLabel, getISTParts } from "@backend/shared/auParser";
+import {
+  formatEntryReason,
+  formatLateDuration,
+  formatYearLabel,
+  getISTParts,
+} from "@backend/shared/auParser";
 import { downloadCsv, excelText } from "@/lib/csvExport";
 
 export interface ReportEntry {
@@ -14,6 +19,7 @@ export interface ReportEntry {
   timestamp: string;
   dateKey: string;
   minutesLate: number;
+  entryReason?: string;
   repeatCount?: number;
 }
 
@@ -79,14 +85,18 @@ export function StaffDashboardView({
     return () => clearTimeout(timer);
   }, [fetchReport]);
 
-  // Auto-refresh every 10 seconds while tab is active
   useEffect(() => {
-    const interval = setInterval(() => {
+    const refresh = () => {
       if (document.visibilityState === "visible") {
         fetchReport(true);
       }
-    }, 10000);
-    return () => clearInterval(interval);
+    };
+    const interval = setInterval(refresh, 10000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [fetchReport]);
 
   const handleExportCsv = () => {
@@ -98,7 +108,8 @@ export function StaffDashboardView({
       "Student Name",
       "Department",
       "Year",
-      "Minutes Late",
+      "Late Duration",
+      "Entry Mode",
     ];
     const rows = entries.map((e) => [
       excelText(e.dateKey),
@@ -107,7 +118,8 @@ export function StaffDashboardView({
       e.studentName,
       e.department,
       formatYearLabel(e.yearOfStudy),
-      e.minutesLate,
+      formatLateDuration(e.minutesLate),
+      formatEntryReason(e.entryReason),
     ]);
     downloadCsv(`${selectedDept}_Late_Report_${todayKey}.csv`, headers, rows);
   };
@@ -194,13 +206,10 @@ export function StaffDashboardView({
         <div className="bw-card p-4 flex items-center justify-between">
           <div>
             <span className="text-xs font-medium text-[#3F3F46]">
-              Average Minutes Late
+              Average Late Duration
             </span>
-            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
-              {kpis.avgMinutesLate}{" "}
-              <span className="text-xs font-sans font-normal text-[#3F3F46]">
-                mins
-              </span>
+            <p className="mt-1.5 font-mono text-xl sm:text-2xl font-semibold text-[#09090B]">
+              {formatLateDuration(kpis.avgMinutesLate)}
             </p>
           </div>
           <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
@@ -282,7 +291,7 @@ export function StaffDashboardView({
                 <th className="px-4 py-3 font-medium">Student Name</th>
                 <th className="px-4 py-3 font-medium">Year</th>
                 <th className="px-4 py-3 font-medium text-right">
-                  Minutes Late
+                  Late Duration
                 </th>
               </tr>
             </thead>
@@ -319,24 +328,31 @@ export function StaffDashboardView({
                       {entry.regNo}
                     </td>
                     <td className="px-4 py-3 font-medium text-[#09090B]">
-                      {entry.studentName === "UNREGISTERED" ? (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
-                          UNREGISTERED
-                        </span>
-                      ) : (
-                        <span>{entry.studentName}</span>
-                      )}
-                      {(entry.repeatCount ?? 0) >= 3 && (
-                        <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                          {entry.repeatCount}x
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {entry.studentName === "UNREGISTERED" ? (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                            UNREGISTERED
+                          </span>
+                        ) : (
+                          <span>{entry.studentName}</span>
+                        )}
+                        {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
+                          <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#3F3F46]">
+                            {formatEntryReason(entry.entryReason)}
+                          </span>
+                        )}
+                        {(entry.repeatCount ?? 0) >= 3 && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                            {entry.repeatCount}x
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
                       {formatYearLabel(entry.yearOfStudy)}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">
-                      {entry.minutesLate} min
+                      {formatLateDuration(entry.minutesLate)}
                     </td>
                   </tr>
                 ))

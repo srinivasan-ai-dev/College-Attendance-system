@@ -24,7 +24,6 @@ export default async function DashboardPage() {
         role={user.role}
         department={user.department}
         collegeName={config.collegeName}
-        tenantSlug={config.slug}
       />
       <StaffDashboardView
         initialDepartment={initialDepartment}

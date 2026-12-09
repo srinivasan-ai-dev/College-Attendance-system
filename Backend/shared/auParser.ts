@@ -188,3 +188,28 @@ export function formatCutoffDisplay(cutoffTime: string): string {
     "0"
   )} ${period}`;
 }
+
+export function formatLateDuration(totalMinutes: number): string {
+  const mins = Math.max(0, Math.round(totalMinutes || 0));
+  if (mins < 60) {
+    return `${mins} ${mins === 1 ? "min" : "mins"}`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  const hrPart = `${hrs} ${hrs === 1 ? "hr" : "hrs"}`;
+  if (rem === 0) return hrPart;
+  return `${hrPart} ${rem} ${rem === 1 ? "min" : "mins"}`;
+}
+
+export type EntryReasonCode = "QR_SCAN" | "NO_ID_CARD" | "DAMAGED_QR";
+
+export function formatEntryReason(reason?: string | null): string {
+  switch (reason) {
+    case "NO_ID_CARD":
+      return "No ID Card";
+    case "DAMAGED_QR":
+      return "Damaged / Unreadable QR";
+    default:
+      return "QR Scan";
+  }
+}

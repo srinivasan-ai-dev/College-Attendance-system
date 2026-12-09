@@ -9,6 +9,7 @@ export interface AuthUser {
   department: string | null;
   tenantId: string | null;
   tenantSlug: string | null;
+  sessionId: string;
 }
 
 export const AUTH_COOKIE_NAME = "auth_token";
@@ -27,12 +28,38 @@ function getJwtSecret(): Uint8Array {
   );
 }
 
+export function parseDeviceName(uaRaw?: string | null): string {
+  const ua = (uaRaw || "").trim();
+  if (!ua) return "Unknown Device";
+
+  let browser = "Browser";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/OPR\/|Opera/i.test(ua)) browser = "Opera";
+  else if (/SamsungBrowser/i.test(ua)) browser = "Samsung Internet";
+  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = "Chrome";
+  else if (/Firefox\//i.test(ua)) browser = "Firefox";
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = "Safari";
+
+  let os = "Unknown OS";
+  if (/iPhone/i.test(ua)) os = "iPhone";
+  else if (/iPad/i.test(ua)) os = "iPad";
+  else if (/Android/i.test(ua)) os = "Android";
+  else if (/Windows/i.test(ua)) os = "Windows";
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = "macOS";
+  else if (/Linux/i.test(ua)) os = "Linux";
+
+  return `${browser} on ${os}`;
+}
+
 export async function signAuthToken(payload: AuthUser): Promise<string> {
   if (payload.role === "CEO" && payload.tenantId !== null) {
     throw new Error("CEO token cannot carry a tenantId");
   }
   if (payload.role !== "CEO" && (!payload.tenantId || !payload.tenantId.trim())) {
     throw new Error("Non-CEO token must carry a valid tenantId");
+  }
+  if (!payload.sessionId || !payload.sessionId.trim()) {
+    throw new Error("Auth token must carry a revocable sessionId");
   }
 
   return new SignJWT({ ...payload })
@@ -49,6 +76,8 @@ export async function verifyAuthToken(token: string): Promise<AuthUser | null> {
       typeof payload.userId !== "string" ||
       typeof payload.username !== "string" ||
       typeof payload.role !== "string" ||
+      typeof payload.sessionId !== "string" ||
+      !payload.sessionId.trim() ||
       !VALID_ROLES.has(payload.role as UserRole)
     ) {
       return null;
@@ -78,6 +107,7 @@ export async function verifyAuthToken(token: string): Promise<AuthUser | null> {
           : null,
       tenantId,
       tenantSlug,
+      sessionId: payload.sessionId,
     };
   } catch {
     return null;

@@ -40,6 +40,11 @@ const tenantConfigCache = new Map<
   { data: CachedTenantConfig; expiresAt: number }
 >();
 
+const sessionStatusCache = new Map<
+  string,
+  { active: boolean; expiresAt: number; lastTouchAt: number }
+>();
+
 export async function getTenantConfigCached(
   tenantId: string
 ): Promise<CachedTenantConfig | null> {
@@ -93,8 +98,68 @@ export function isTenantActive(config: CachedTenantConfig | null): boolean {
   return true;
 }
 
+/**
+ * Verifies a server-side session ID with a short 3s cache so device revocations
+ * take effect almost immediately across serverless requests, while updating lastSeenAt cleanly.
+ */
+export async function isSessionActiveCached(
+  sessionId?: string | null
+): Promise<boolean> {
+  if (!sessionId) return false;
+
+  const now = Date.now();
+  const cached = sessionStatusCache.get(sessionId);
+  if (cached && cached.expiresAt > now) {
+    if (cached.active && now - cached.lastTouchAt > 60_000) {
+      cached.lastTouchAt = now;
+      prisma.session
+        .update({
+          where: { id: sessionId },
+          data: { lastSeenAt: new Date(now) },
+        })
+        .catch(() => {});
+    }
+    return cached.active;
+  }
+
+  const row = await prisma.session.findUnique({
+    where: { id: sessionId },
+    select: { revokedAt: true, expiresAt: true, lastSeenAt: true },
+  });
+
+  const active = Boolean(
+    row && !row.revokedAt && row.expiresAt.getTime() > now
+  );
+
+  sessionStatusCache.set(sessionId, {
+    active,
+    expiresAt: now + 3_000,
+    lastTouchAt: row?.lastSeenAt.getTime() || now,
+  });
+
+  if (active && row && now - row.lastSeenAt.getTime() > 60_000) {
+    prisma.session
+      .update({
+        where: { id: sessionId },
+        data: { lastSeenAt: new Date(now) },
+      })
+      .catch(() => {});
+  }
+
+  return active;
+}
+
+export function invalidateSessionCache(sessionId?: string): void {
+  if (sessionId) {
+    sessionStatusCache.delete(sessionId);
+  } else {
+    sessionStatusCache.clear();
+  }
+}
+
 const TENANT_SCOPED_MODELS = new Set([
   "User",
+  "Session",
   "Department",
   "Student",
   "GraduatedStudent",
@@ -124,7 +189,6 @@ function assertCompoundWhereHasTenant(
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...where };
 
-  // Normalize any compound unique selector keys starting with tenantId_
   for (const key of Object.keys(next)) {
     if (key.startsWith("tenantId_") && next[key] && typeof next[key] === "object") {
       next[key] = {
@@ -156,7 +220,12 @@ export function getTenantDb(tenantId: string) {
         async $allOperations({ model, operation, args, query }) {
           if (model === "Tenant") {
             const safeArgs = (args || {}) as Record<string, unknown>;
-            if (operation === "findUnique" || operation === "findUniqueOrThrow" || operation === "findFirst" || operation === "findFirstOrThrow") {
+            if (
+              operation === "findUnique" ||
+              operation === "findUniqueOrThrow" ||
+              operation === "findFirst" ||
+              operation === "findFirstOrThrow"
+            ) {
               safeArgs.where = {
                 ...((safeArgs.where as Record<string, unknown>) || {}),
                 id: tenantId,
@@ -167,7 +236,6 @@ export function getTenantDb(tenantId: string) {
               safeArgs.where = { id: tenantId };
               if (safeArgs.data && typeof safeArgs.data === "object") {
                 const d = { ...(safeArgs.data as Record<string, unknown>) };
-                // Tenants cannot self-modify billing/quota/suspension/slug flags
                 delete d.id;
                 delete d.slug;
                 delete d.plan;
@@ -180,7 +248,7 @@ export function getTenantDb(tenantId: string) {
               return query(safeArgs);
             }
             throw new Error(
-              `Tenant isolation violation: operation '${operation}' on Tenant is restricted to CEO`
+              `Tenant isolation violation: operation '${operation}' on Tenant is restricted`
             );
           }
 
@@ -190,7 +258,11 @@ export function getTenantDb(tenantId: string) {
 
           const safeArgs = (args || {}) as Record<string, unknown>;
 
-          if (operation === "create" || operation === "createMany" || operation === "createManyAndReturn") {
+          if (
+            operation === "create" ||
+            operation === "createMany" ||
+            operation === "createManyAndReturn"
+          ) {
             safeArgs.data = injectTenantIntoData(safeArgs.data, tenantId);
             return query(safeArgs);
           }
@@ -220,7 +292,11 @@ export function getTenantDb(tenantId: string) {
               (safeArgs.where as Record<string, unknown>) || {},
               tenantId
             );
-            if (operation === "update" && safeArgs.data && typeof safeArgs.data === "object") {
+            if (
+              operation === "update" &&
+              safeArgs.data &&
+              typeof safeArgs.data === "object"
+            ) {
               safeArgs.data = {
                 ...(safeArgs.data as Record<string, unknown>),
                 tenantId,
@@ -229,12 +305,15 @@ export function getTenantDb(tenantId: string) {
             return query(safeArgs);
           }
 
-          // findMany, findFirst, findFirstOrThrow, count, aggregate, groupBy, updateMany, deleteMany
           safeArgs.where = {
             ...((safeArgs.where as Record<string, unknown>) || {}),
             tenantId,
           };
-          if (operation === "updateMany" && safeArgs.data && typeof safeArgs.data === "object") {
+          if (
+            operation === "updateMany" &&
+            safeArgs.data &&
+            typeof safeArgs.data === "object"
+          ) {
             safeArgs.data = {
               ...(safeArgs.data as Record<string, unknown>),
               tenantId,

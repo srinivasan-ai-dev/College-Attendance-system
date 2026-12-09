@@ -30,9 +30,12 @@ export default function LoginPage() {
       }
     }
 
-    if (reason === "suspended") {
+    if (reason === "revoked") {
+      setError("Your device session was revoked or expired. Please sign in again.");
+      fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    } else if (reason === "suspended") {
       setError(
-        "Your college workspace has been suspended or expired. Contact your platform administrator."
+        "This campus portal is temporarily unavailable. Contact your administrator."
       );
       fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     }
@@ -83,7 +86,7 @@ export default function LoginPage() {
   return (
     <Shell>
       <main className="flex min-h-screen flex-col items-center justify-center px-4 py-8">
-        <div className="w-full max-w-[390px]">
+        <div className="w-full max-w-[380px]">
           <div className="mb-6 flex flex-col items-center text-center">
             <img
               src="/logo.jpg"
@@ -94,7 +97,7 @@ export default function LoginPage() {
               GatePass AU
             </h1>
             <p className="mt-1 text-xs text-[#3F3F46]">
-              Multi-Tenant Smart QR Late Attendance
+              Smart QR Late Attendance
             </p>
           </div>
 
@@ -113,7 +116,7 @@ export default function LoginPage() {
                     htmlFor="tenantSlug"
                     className="block text-xs font-medium text-[#09090B]"
                   >
-                    College Code
+                    Campus Code
                   </label>
                   {tenantSlug && (
                     <button
@@ -141,7 +144,7 @@ export default function LoginPage() {
                     autoCorrect="off"
                     value={tenantSlug}
                     onChange={(e) => setTenantSlug(e.target.value)}
-                    placeholder="e.g. au-tirunelveli (blank for CEO)"
+                    placeholder="e.g. au-tirunelveli"
                     className="bw-input h-11 w-full pl-9 pr-3 font-mono text-xs"
                   />
                 </div>
@@ -200,7 +203,7 @@ export default function LoginPage() {
           </div>
 
           <p className="mt-6 text-center text-xs text-[#3F3F46]">
-            Strictly isolated campus workspaces · Authorized personnel only.
+            Authorized college personnel only.
           </p>
         </div>
       </main>

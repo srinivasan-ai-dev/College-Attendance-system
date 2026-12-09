@@ -14,6 +14,7 @@ export async function POST(request: NextRequest) {
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     request.headers.get("x-real-ip") ||
     "unknown";
+  const userAgent = request.headers.get("user-agent") || "";
 
   try {
     const body = await request.json();
@@ -45,7 +46,13 @@ export async function POST(request: NextRequest) {
       const upstream = await fetch(`${SERVICE_URLS.auth}/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password, tenantSlug }),
+        body: JSON.stringify({
+          username,
+          password,
+          tenantSlug,
+          userAgent,
+          ipAddress: ip,
+        }),
         cache: "no-store",
         signal: AbortSignal.timeout(5000),
       });
@@ -57,7 +64,10 @@ export async function POST(request: NextRequest) {
       result = data;
     } catch {
       try {
-        result = await authService.authenticate(username, password, tenantSlug);
+        result = await authService.authenticate(username, password, tenantSlug, {
+          userAgent,
+          ipAddress: ip,
+        });
       } catch (err) {
         if (err instanceof ServiceError && err.statusCode === 401) {
           await recordFailedLogin(rateKey);

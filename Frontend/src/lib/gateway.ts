@@ -12,6 +12,7 @@ import { ServiceError } from "@backend/shared/httpServer";
 import {
   CachedTenantConfig,
   getTenantConfigCached,
+  isSessionActiveCached,
   isTenantActive,
 } from "@db/client";
 
@@ -49,11 +50,21 @@ export async function requireApiAuth(
     };
   }
 
+  const sessionValid = await isSessionActiveCached(user.sessionId);
+  if (!sessionValid) {
+    return {
+      error: NextResponse.json(
+        { error: "Session revoked or expired. Please sign in again." },
+        { status: 401 }
+      ),
+    };
+  }
+
   if (user.role !== "CEO") {
     if (!user.tenantId) {
       return {
         error: NextResponse.json(
-          { error: "Missing college tenant scope" },
+          { error: "Invalid campus session" },
           { status: 403 }
         ),
       };
@@ -65,7 +76,7 @@ export async function requireApiAuth(
         error: NextResponse.json(
           {
             error:
-              "This college workspace is suspended or expired. Contact platform administrator.",
+              "This campus portal is temporarily suspended or expired.",
           },
           { status: 403 }
         ),
@@ -88,6 +99,11 @@ export async function requirePageSession(
     redirect("/login");
   }
 
+  const sessionValid = await isSessionActiveCached(user.sessionId);
+  if (!sessionValid) {
+    redirect("/login?reason=revoked");
+  }
+
   const config = await getTenantConfigCached(user.tenantId);
   if (!config || !isTenantActive(config)) {
     redirect("/login?reason=suspended");
@@ -107,6 +123,11 @@ export async function requireCeoSession(): Promise<{ user: AuthUser }> {
   const user = await verifyAuthToken(token);
   if (!user || user.role !== "CEO" || user.tenantId !== null) {
     redirect("/login");
+  }
+
+  const sessionValid = await isSessionActiveCached(user.sessionId);
+  if (!sessionValid) {
+    redirect("/login?reason=revoked");
   }
 
   return { user };
@@ -137,6 +158,7 @@ export async function callService<T>(
       headers["x-user-id"] = options.user.userId;
       headers["x-user-name"] = options.user.username;
       headers["x-user-role"] = options.user.role;
+      headers["x-session-id"] = options.user.sessionId;
       if (options.user.department) {
         headers["x-user-dept"] = options.user.department;
       }

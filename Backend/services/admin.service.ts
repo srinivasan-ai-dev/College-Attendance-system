@@ -3,6 +3,7 @@ import { Role } from "@prisma/client";
 import {
   getTenantConfigCached,
   getTenantDb,
+  invalidateSessionCache,
   invalidateTenantConfigCache,
 } from "../../Database/client";
 import { parseRegisterNumber } from "../shared/auParser";
@@ -35,7 +36,7 @@ export interface DbQueryParams {
 
 function assertTenantId(tenantId: string): string {
   if (!tenantId || !tenantId.trim()) {
-    throw new ServiceError("Tenant context required", 403);
+    throw new ServiceError("Campus session required", 403);
   }
   return tenantId;
 }
@@ -62,6 +63,14 @@ async function writeAudit(
       },
     })
     .catch(() => {});
+
+  // Keep audit storage lean: retain 90 days of tamper-proof logs
+  if (Math.random() < 0.05) {
+    const cutoff90d = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+    db.auditLog
+      .deleteMany({ where: { createdAt: { lt: cutoff90d } } })
+      .catch(() => {});
+  }
 }
 
 export const adminService = {
@@ -77,7 +86,13 @@ export const adminService = {
 
     const validMap = new Map<
       string,
-      { tenantId: string; regNo: string; name: string; department: string; batchYear: number }
+      {
+        tenantId: string;
+        regNo: string;
+        name: string;
+        department: string;
+        batchYear: number;
+      }
     >();
     for (const s of students) {
       if (!/^\d{12}$/.test(s.regNo) || !s.name || !s.department) continue;
@@ -97,7 +112,6 @@ export const adminService = {
       throw new ServiceError("No valid student rows provided", 400);
     }
 
-    // Enforce plan student quota cleanly accounting for existing duplicates
     const [currentCount, existingMatches] = await Promise.all([
       db.student.count(),
       db.student.findMany({
@@ -114,7 +128,7 @@ export const adminService = {
 
     if (currentCount + newInsertsCount > config.maxStudents) {
       throw new ServiceError(
-        `Student quota exceeded (${config.maxStudents} max on ${config.plan} plan; ${currentCount} already enrolled). Contact platform CEO to upgrade.`,
+        `Student directory capacity reached (${config.maxStudents} maximum).`,
         403
       );
     }
@@ -183,7 +197,7 @@ export const adminService = {
       const currentCount = await db.student.count();
       if (currentCount >= config.maxStudents) {
         throw new ServiceError(
-          `Student quota reached (${config.maxStudents} max on ${config.plan} plan). Contact platform CEO to upgrade.`,
+          `Student directory capacity reached (${config.maxStudents} maximum).`,
           403
         );
       }
@@ -196,6 +210,7 @@ export const adminService = {
         },
         update: { name, batchYear },
         create: { tenantId, regNo, name, department, batchYear },
+        select: { regNo: true, name: true, department: true, batchYear: true },
       }),
       db.lateEntry.updateMany({
         where: { regNo, studentName: "UNREGISTERED" },
@@ -360,10 +375,7 @@ export const adminService = {
     if (!config) throw new ServiceError("College configuration not found", 404);
 
     if (input.role === Role.CEO) {
-      throw new ServiceError(
-        "Platform CEO accounts cannot be created inside a college workspace",
-        403
-      );
+      throw new ServiceError("Invalid role specified", 403);
     }
 
     const username = input.username.trim();
@@ -377,7 +389,7 @@ export const adminService = {
     const currentUserCount = await db.user.count();
     if (currentUserCount >= config.maxUsers) {
       throw new ServiceError(
-        `User limit reached (${config.maxUsers} max on ${config.plan} plan). Contact platform CEO to upgrade.`,
+        `Account limit reached (${config.maxUsers} maximum).`,
         403
       );
     }
@@ -397,7 +409,7 @@ export const adminService = {
       });
       if (existingDeanCount >= 1) {
         throw new ServiceError(
-          "Only 1 Dean account is allowed per college. Delete or reset the existing Dean account first.",
+          "Only 1 Dean account is allowed. Delete or reset the existing Dean account first.",
           409
         );
       }
@@ -407,7 +419,7 @@ export const adminService = {
       where: { tenantId_username: { tenantId, username } },
     });
     if (existing) {
-      throw new ServiceError("Username already exists in this college", 409);
+      throw new ServiceError("Username already exists", 409);
     }
 
     const passwordHash = await bcrypt.hash(input.password, 10);
@@ -459,14 +471,27 @@ export const adminService = {
     }
 
     const targetExisting = await db.user.findFirst({ where: { id } });
-    if (!targetExisting) throw new ServiceError("User not found in college", 404);
+    if (!targetExisting) throw new ServiceError("User not found", 404);
 
     const passwordHash = await bcrypt.hash(password, 10);
-    const target = await db.user.update({
-      where: { id },
-      data: { passwordHash },
-      select: { username: true },
+    const activeSessions = await db.session.findMany({
+      where: { userId: id, revokedAt: null },
+      select: { id: true },
     });
+
+    const [target] = await Promise.all([
+      db.user.update({
+        where: { id },
+        data: { passwordHash },
+        select: { username: true },
+      }),
+      db.session.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
+    ]);
+
+    for (const s of activeSessions) invalidateSessionCache(s.id);
 
     await writeAudit(
       tenantId,
@@ -474,7 +499,7 @@ export const adminService = {
       "RESET_PASSWORD",
       "User",
       target.username,
-      `Reset password for user '${target.username}'`
+      `Reset password for '${target.username}' and revoked ${activeSessions.length} active device session(s)`
     );
   },
 
@@ -492,7 +517,13 @@ export const adminService = {
     }
 
     const targetExisting = await db.user.findFirst({ where: { id } });
-    if (!targetExisting) throw new ServiceError("User not found in college", 404);
+    if (!targetExisting) throw new ServiceError("User not found", 404);
+
+    const activeSessions = await db.session.findMany({
+      where: { userId: id, revokedAt: null },
+      select: { id: true },
+    });
+    for (const s of activeSessions) invalidateSessionCache(s.id);
 
     const deleted = await db.user.delete({
       where: { id },
@@ -507,6 +538,128 @@ export const adminService = {
       deleted.username,
       `Deleted ${deleted.role} account '${deleted.username}'`
     );
+  },
+
+  async listActiveSessions(tenantId: string, currentSessionId?: string) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+    const now = new Date();
+
+    const rows = await db.session.findMany({
+      where: {
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+      select: {
+        id: true,
+        userId: true,
+        deviceName: true,
+        ipAddress: true,
+        lastSeenAt: true,
+        createdAt: true,
+        expiresAt: true,
+        user: {
+          select: {
+            username: true,
+            role: true,
+            department: true,
+          },
+        },
+      },
+      orderBy: { lastSeenAt: "desc" },
+    });
+
+    return rows.map((s) => ({
+      id: s.id,
+      userId: s.userId,
+      username: s.user.username,
+      role: s.user.role,
+      department: s.user.department,
+      deviceName: s.deviceName,
+      ipAddress: s.ipAddress || "Unknown",
+      lastSeenAt: s.lastSeenAt.toISOString(),
+      createdAt: s.createdAt.toISOString(),
+      expiresAt: s.expiresAt.toISOString(),
+      isCurrent: Boolean(currentSessionId && s.id === currentSessionId),
+    }));
+  },
+
+  async revokeSession(
+    tenantId: string,
+    actorUsername: string,
+    sessionId: string
+  ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+    if (!sessionId) throw new ServiceError("Session id is required", 400);
+
+    const target = await db.session.findFirst({
+      where: { id: sessionId, revokedAt: null },
+      select: {
+        id: true,
+        deviceName: true,
+        ipAddress: true,
+        user: { select: { username: true, role: true } },
+      },
+    });
+    if (!target) throw new ServiceError("Active session not found", 404);
+
+    await db.session.update({
+      where: { id: sessionId },
+      data: { revokedAt: new Date() },
+    });
+    invalidateSessionCache(sessionId);
+
+    await writeAudit(
+      tenantId,
+      actorUsername,
+      "REVOKE_DEVICE_SESSION",
+      "Session",
+      target.user.username,
+      `Revoked device access for '${target.user.username}' (${target.user.role}) on ${target.deviceName} [${target.ipAddress || "Unknown IP"}]`
+    );
+
+    return { ok: true };
+  },
+
+  async revokeAllOtherSessions(
+    tenantId: string,
+    actorUsername: string,
+    currentSessionId: string
+  ) {
+    assertTenantId(tenantId);
+    const db = getTenantDb(tenantId);
+
+    const others = await db.session.findMany({
+      where: {
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+        ...(currentSessionId ? { id: { not: currentSessionId } } : {}),
+      },
+      select: { id: true },
+    });
+
+    if (others.length === 0) return { revokedCount: 0 };
+
+    await db.session.updateMany({
+      where: {
+        id: { in: others.map((o) => o.id) },
+      },
+      data: { revokedAt: new Date() },
+    });
+
+    for (const o of others) invalidateSessionCache(o.id);
+
+    await writeAudit(
+      tenantId,
+      actorUsername,
+      "REVOKE_OTHER_SESSIONS",
+      "Session",
+      undefined,
+      `Revoked access across ${others.length} other signed-in device session(s)`
+    );
+
+    return { revokedCount: others.length };
   },
 
   async updateSettings(
@@ -569,7 +722,7 @@ export const adminService = {
       tenantId,
       actorUsername,
       "UPDATE_SETTINGS",
-      "Tenant",
+      "CampusProfile",
       updated.slug,
       `Updated college config: cutoff=${cutoffTime}, name='${collegeName}', departments=${Object.keys(
         input.deptMapJson || {}
@@ -577,8 +730,6 @@ export const adminService = {
     );
 
     return {
-      id: updated.id,
-      slug: updated.slug,
       collegeName: updated.name,
       cutoffTime: updated.cutoffTime,
       deptMapJson: updated.deptMapJson,
@@ -589,32 +740,58 @@ export const adminService = {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
     const oneYearAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
-    const result = await db.lateEntry.deleteMany({
-      where: { timestamp: { lt: oneYearAgo } },
-    });
+    const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+
+    const [entryResult] = await Promise.all([
+      db.lateEntry.deleteMany({
+        where: { timestamp: { lt: oneYearAgo } },
+      }),
+      db.auditLog.deleteMany({
+        where: { createdAt: { lt: ninetyDaysAgo } },
+      }),
+      db.session.deleteMany({
+        where: {
+          OR: [
+            { expiresAt: { lt: new Date() } },
+            { revokedAt: { lt: ninetyDaysAgo } },
+          ],
+        },
+      }),
+    ]);
+
     await writeAudit(
       tenantId,
       actorUsername,
       "PURGE_OLD_RECORDS",
       "LateEntry",
       undefined,
-      `Purged ${result.count} late entry record(s) older than 365 days`,
-      { deletedCount: result.count }
+      `Purged ${entryResult.count} late entry record(s) older than 365 days and expired session/audit logs`,
+      { deletedCount: entryResult.count }
     );
-    return { deletedCount: result.count };
+    return { deletedCount: entryResult.count };
   },
 
-  async listAuditLogs(tenantId: string, limit = 30) {
+  async listAuditLogs(tenantId: string, limit = 50) {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
     return db.auditLog.findMany({
+      select: {
+        id: true,
+        actorUsername: true,
+        action: true,
+        targetType: true,
+        targetId: true,
+        details: true,
+        createdAt: true,
+      },
       orderBy: { createdAt: "desc" },
       take: limit,
     });
   },
 
   /**
-   * Filter-only Super Admin Database Explorer strictly scoped to the caller's tenant.
+   * Super Admin Database Explorer scoped to this campus. Never leaks tenantId or SaaS internals.
+   * Small & audit tables load immediately; bulk tables require at least one filter.
    */
   async queryDatabase(tenantId: string, params: DbQueryParams) {
     assertTenantId(tenantId);
@@ -634,9 +811,14 @@ export const adminService = {
         search
     );
 
-    if (!hasAnyFilter && params.table !== "Tenant") {
+    const isBulkTable =
+      params.table === "Student" ||
+      params.table === "GraduatedStudent" ||
+      params.table === "LateEntry";
+
+    if (isBulkTable && !hasAnyFilter) {
       throw new ServiceError(
-        "Apply at least one filter (Department, Batch Year, Date, Role, or Search) to inspect records",
+        "Apply at least one filter (Department, Batch Year, Date, or Search) before querying.",
         400
       );
     }
@@ -655,6 +837,12 @@ export const adminService = {
                   ],
                 }
               : {}),
+          },
+          select: {
+            regNo: true,
+            name: true,
+            department: true,
+            batchYear: true,
           },
           orderBy: [{ department: "asc" }, { regNo: "asc" }],
           take: 250,
@@ -675,6 +863,13 @@ export const adminService = {
                 }
               : {}),
           },
+          select: {
+            regNo: true,
+            name: true,
+            department: true,
+            batchYear: true,
+            graduatedAt: true,
+          },
           orderBy: [{ batchYear: "desc" }, { regNo: "asc" }],
           take: 250,
         });
@@ -694,6 +889,18 @@ export const adminService = {
                   ],
                 }
               : {}),
+          },
+          select: {
+            id: true,
+            regNo: true,
+            studentName: true,
+            department: true,
+            yearOfStudy: true,
+            dateKey: true,
+            minutesLate: true,
+            entryReason: true,
+            recordedBy: true,
+            timestamp: true,
           },
           orderBy: { timestamp: "desc" },
           take: 250,
@@ -734,6 +941,12 @@ export const adminService = {
                 }
               : {}),
           },
+          select: {
+            code: true,
+            name: true,
+            isActive: true,
+            createdAt: true,
+          },
           orderBy: { code: "asc" },
         });
         return { rows };
@@ -744,16 +957,11 @@ export const adminService = {
           rows: row
             ? [
                 {
-                  id: row.id,
-                  slug: row.slug,
-                  name: row.name,
+                  campusCode: row.slug,
+                  collegeName: row.name,
                   cutoffTime: row.cutoffTime,
-                  plan: row.plan,
-                  maxStudents: row.maxStudents,
-                  maxUsers: row.maxUsers,
-                  isActive: row.isActive,
-                  expiresAt: row.expiresAt,
                   deptMapJson: row.deptMapJson,
+                  updatedAt: row.updatedAt,
                 },
               ]
             : [],
@@ -772,8 +980,17 @@ export const adminService = {
                 }
               : {}),
           },
+          select: {
+            id: true,
+            actorUsername: true,
+            action: true,
+            targetType: true,
+            targetId: true,
+            details: true,
+            createdAt: true,
+          },
           orderBy: { createdAt: "desc" },
-          take: 200,
+          take: 100,
         });
         return { rows };
       }
@@ -807,6 +1024,7 @@ export const adminService = {
           tenantId_regNo_department: { tenantId, regNo, department },
         },
         data: { name, ...(!Number.isNaN(batchYear) ? { batchYear } : {}) },
+        select: { regNo: true, name: true, department: true, batchYear: true },
       });
       await writeAudit(
         tenantId,
@@ -838,6 +1056,18 @@ export const adminService = {
           ...(department ? { department } : {}),
           ...(!Number.isNaN(minutesLate) ? { minutesLate } : {}),
         },
+        select: {
+          id: true,
+          regNo: true,
+          studentName: true,
+          department: true,
+          yearOfStudy: true,
+          dateKey: true,
+          minutesLate: true,
+          entryReason: true,
+          recordedBy: true,
+          timestamp: true,
+        },
       });
       await writeAudit(
         tenantId,
@@ -857,6 +1087,7 @@ export const adminService = {
       const updated = await db.department.update({
         where: { tenantId_code: { tenantId, code } },
         data: { name, isActive },
+        select: { code: true, name: true, isActive: true, createdAt: true },
       });
       await writeAudit(
         tenantId,

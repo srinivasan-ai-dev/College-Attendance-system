@@ -174,6 +174,20 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
     loadOverview(false);
   }, [loadOverview]);
 
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") {
+        loadOverview(true);
+      }
+    };
+    const interval = setInterval(refresh, 10000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [loadOverview]);
+
   const handlePlanChange = (plan: string) => {
     setNewPlan(plan);
     const preset = PLAN_PRESETS[plan];

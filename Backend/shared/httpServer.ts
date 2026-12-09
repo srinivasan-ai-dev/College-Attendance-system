@@ -51,11 +51,14 @@ async function resolveUser(
   const department = headers["x-user-dept"];
   const tenantIdHeader = headers["x-tenant-id"];
   const tenantSlugHeader = headers["x-tenant-slug"];
+  const sessionIdHeader = headers["x-session-id"];
 
   if (
     typeof userId === "string" &&
     typeof username === "string" &&
-    typeof role === "string"
+    typeof role === "string" &&
+    typeof sessionIdHeader === "string" &&
+    sessionIdHeader.trim()
   ) {
     const parsedRole = role as UserRole;
     const tenantId =
@@ -78,6 +81,7 @@ async function resolveUser(
         typeof department === "string" && department ? department : null,
       tenantId,
       tenantSlug,
+      sessionId: sessionIdHeader.trim(),
     };
   }
   return null;

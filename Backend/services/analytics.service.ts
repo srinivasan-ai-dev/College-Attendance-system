@@ -25,7 +25,7 @@ function getStartDateKey(range: string): string {
 
 function requireTenantId(user: AuthUser): string {
   if (!user.tenantId || user.role === "CEO") {
-    throw new ServiceError("Tenant-scoped role required", 403);
+    throw new ServiceError("Campus-scoped role required", 403);
   }
   return user.tenantId;
 }
@@ -96,8 +96,16 @@ export const analyticsService = {
     }
 
     let enriched = rawEntries.map((e) => ({
-      ...e,
+      id: e.id,
+      regNo: e.regNo,
+      studentName: e.studentName,
+      department: e.department,
+      yearOfStudy: e.yearOfStudy,
       timestamp: e.timestamp.toISOString(),
+      dateKey: e.dateKey,
+      minutesLate: e.minutesLate,
+      entryReason: e.entryReason,
+      recordedBy: e.recordedBy,
       repeatCount: repeatCounts.get(e.regNo) || 1,
     }));
 
@@ -209,7 +217,18 @@ export const analyticsService = {
       })
       .catch(() => {});
 
-    return { ...updated, timestamp: updated.timestamp.toISOString() };
+    return {
+      id: updated.id,
+      regNo: updated.regNo,
+      studentName: updated.studentName,
+      department: updated.department,
+      yearOfStudy: updated.yearOfStudy,
+      timestamp: updated.timestamp.toISOString(),
+      dateKey: updated.dateKey,
+      minutesLate: updated.minutesLate,
+      entryReason: updated.entryReason,
+      recordedBy: updated.recordedBy,
+    };
   },
 
   async deleteEntry(actor: AuthUser, id: string) {

@@ -11,7 +11,6 @@ interface TopNavProps {
   role: UserRole;
   department?: string | null;
   collegeName?: string;
-  tenantSlug?: string | null;
 }
 
 const ADMIN_LINKS = [
@@ -26,7 +25,6 @@ export function TopNav({
   role,
   department,
   collegeName = "GatePass AU",
-  tenantSlug,
 }: TopNavProps) {
   const pathname = usePathname();
   const router = useRouter();
@@ -50,7 +48,7 @@ export function TopNav({
       ? `STAFF · ${department}`
       : role.replace("_", " ");
 
-  const title = role === "CEO" ? "GatePass SaaS Platform" : collegeName;
+  const title = role === "CEO" ? "GatePass Platform" : collegeName;
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#E5E7EB] bg-[#FFFFFF]/95 backdrop-blur-md">
@@ -61,15 +59,10 @@ export function TopNav({
             alt="GatePass AU Logo"
             className="h-8 w-8 shrink-0 rounded-lg border border-[#E5E7EB] object-cover"
           />
-          <div className="min-w-0 flex items-center gap-2">
+          <div className="min-w-0">
             <span className="block truncate text-sm font-semibold tracking-tight text-[#09090B]">
               {title}
             </span>
-            {tenantSlug && role !== "CEO" && (
-              <span className="hidden lg:inline-block rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#3F3F46]">
-                {tenantSlug}
-              </span>
-            )}
           </div>
 
           {role === "SUPER_ADMIN" && (

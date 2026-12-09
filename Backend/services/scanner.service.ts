@@ -4,6 +4,7 @@ import {
 } from "../../Database/client";
 import {
   calculateMinutesLate,
+  EntryReasonCode,
   getISTParts,
   parseRegisterNumber,
 } from "../shared/auParser";
@@ -17,11 +18,23 @@ export interface OfflineSyncInput {
   timestamp: string;
   dateKey: string;
   minutesLate: number;
+  entryReason?: string;
+}
+
+const VALID_REASONS = new Set<EntryReasonCode>([
+  "QR_SCAN",
+  "NO_ID_CARD",
+  "DAMAGED_QR",
+]);
+
+function normalizeReason(reason?: string | null): EntryReasonCode {
+  const upper = (reason || "").trim().toUpperCase() as EntryReasonCode;
+  return VALID_REASONS.has(upper) ? upper : "QR_SCAN";
 }
 
 export const scannerService = {
   async getStudentCache(tenantId: string) {
-    if (!tenantId) throw new ServiceError("Tenant context required", 403);
+    if (!tenantId) throw new ServiceError("Campus session required", 403);
     const db = getTenantDb(tenantId);
 
     const [students, config] = await Promise.all([
@@ -48,8 +61,6 @@ export const scannerService = {
     }
 
     return {
-      tenantId,
-      tenantSlug: config.slug,
       students: studentMap,
       cutoffTime: config.cutoffTime,
       deptMap: config.deptMap,
@@ -60,13 +71,15 @@ export const scannerService = {
     tenantId: string,
     regNoRaw: string,
     recordedBy: string,
-    timestampRaw?: string
+    timestampRaw?: string,
+    entryReasonRaw?: string
   ) {
-    if (!tenantId) throw new ServiceError("Tenant context required", 403);
+    if (!tenantId) throw new ServiceError("Campus session required", 403);
     const db = getTenantDb(tenantId);
 
     const regNo = regNoRaw.trim();
     const scanDate = timestampRaw ? new Date(timestampRaw) : new Date();
+    const entryReason = normalizeReason(entryReasonRaw);
 
     if (!/^\d{12}$/.test(regNo)) {
       throw new ServiceError("Invalid 12-digit Register Number", 400);
@@ -94,7 +107,6 @@ export const scannerService = {
       throw new ServiceError("Could not parse Register Number", 400);
     }
 
-    // Partition-pruned PK lookup first, fallback to tenant-indexed regNo lookup
     let student = await db.student.findUnique({
       where: {
         tenantId_regNo_department: {
@@ -118,13 +130,22 @@ export const scannerService = {
         timestamp: scanDate,
         dateKey,
         minutesLate: calculateMinutesLate(scanDate, config.cutoffTime),
+        entryReason,
         recordedBy,
       },
     });
 
     return {
-      ...entry,
+      id: entry.id,
+      regNo: entry.regNo,
+      studentName: entry.studentName,
+      department: entry.department,
+      yearOfStudy: entry.yearOfStudy,
       timestamp: entry.timestamp.toISOString(),
+      dateKey: entry.dateKey,
+      minutesLate: entry.minutesLate,
+      entryReason: entry.entryReason,
+      recordedBy: entry.recordedBy,
     };
   },
 
@@ -133,7 +154,7 @@ export const scannerService = {
     entries: OfflineSyncInput[],
     recordedBy: string
   ) {
-    if (!tenantId) throw new ServiceError("Tenant context required", 403);
+    if (!tenantId) throw new ServiceError("Campus session required", 403);
     if (!Array.isArray(entries) || entries.length === 0) {
       return { syncedCount: 0 };
     }
@@ -151,6 +172,7 @@ export const scannerService = {
         timestamp: new Date(e.timestamp),
         dateKey: e.dateKey,
         minutesLate: Math.max(0, Number(e.minutesLate) || 0),
+        entryReason: normalizeReason(e.entryReason),
         recordedBy,
       }));
 

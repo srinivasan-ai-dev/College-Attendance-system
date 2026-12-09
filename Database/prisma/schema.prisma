@@ -36,6 +36,7 @@ model Tenant {
   graduatedStudents GraduatedStudent[]
   lateEntries       LateEntry[]
   auditLogs         AuditLog[]
+  sessions          Session[]
 
   @@index([isActive])
 }
@@ -49,11 +50,32 @@ model User {
   department   String?
   createdAt    DateTime @default(now())
 
-  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant   Tenant?   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sessions Session[]
 
   @@unique([tenantId, username])
   @@index([tenantId])
   @@index([username])
+}
+
+model Session {
+  id         String    @id @default(uuid())
+  tenantId   String?
+  userId     String
+  deviceName String
+  userAgent  String?
+  ipAddress  String?
+  lastSeenAt DateTime  @default(now())
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 model Department {
@@ -109,6 +131,7 @@ model LateEntry {
   timestamp   DateTime
   dateKey     String
   minutesLate Int
+  entryReason String   @default("QR_SCAN")
   recordedBy  String
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)

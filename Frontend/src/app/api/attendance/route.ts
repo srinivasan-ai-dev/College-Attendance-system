@@ -58,7 +58,8 @@ export async function POST(request: NextRequest) {
           auth.user.tenantId!,
           typeof body.regNo === "string" ? body.regNo : "",
           auth.user.username,
-          typeof body.timestamp === "string" ? body.timestamp : undefined
+          typeof body.timestamp === "string" ? body.timestamp : undefined,
+          typeof body.entryReason === "string" ? body.entryReason : undefined
         ),
       },
     })
