@@ -24,10 +24,21 @@ export interface ReportEntry {
   repeatCount?: number;
 }
 
+export interface StaffInitialReport {
+  entries: ReportEntry[];
+  kpis: {
+    totalEntries: number;
+    repeatOffenders: number;
+    avgMinutesLate: number;
+  };
+  truncated: boolean;
+}
+
 interface StaffDashboardViewProps {
   initialDepartment: string;
   departments: string[];
   canSwitchDepartment: boolean;
+  initialReport?: StaffInitialReport;
 }
 
 type DateRange = "today" | "7d" | "30d";
@@ -37,23 +48,30 @@ export function StaffDashboardView({
   initialDepartment,
   departments,
   canSwitchDepartment,
+  initialReport,
 }: StaffDashboardViewProps) {
   const [selectedDept, setSelectedDept] = useState(initialDepartment);
   const [range, setRange] = useState<DateRange>("today");
   const [year, setYear] = useState<YearFilter>("all");
   const [search, setSearch] = useState("");
-  const [entries, setEntries] = useState<ReportEntry[]>([]);
-  const [kpis, setKpis] = useState({
-    totalEntries: 0,
-    repeatOffenders: 0,
-    avgMinutesLate: 0,
-  });
-  const [truncated, setTruncated] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [entries, setEntries] = useState<ReportEntry[]>(
+    initialReport?.entries || []
+  );
+  const [kpis, setKpis] = useState(
+    initialReport?.kpis || {
+      totalEntries: 0,
+      repeatOffenders: 0,
+      avgMinutesLate: 0,
+    }
+  );
+  const [truncated, setTruncated] = useState(Boolean(initialReport?.truncated));
+  const [loading, setLoading] = useState(!initialReport);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const reportAbortRef = useRef<AbortController | null>(null);
+  const skipInitialFetchRef = useRef(Boolean(initialReport));
+  const prevSearchRef = useRef(search);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -121,9 +139,22 @@ export function StaffDashboardView({
   );
 
   useEffect(() => {
+    if (skipInitialFetchRef.current) {
+      skipInitialFetchRef.current = false;
+      prevSearchRef.current = search;
+      return;
+    }
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+
+    if (!searchChanged) {
+      void fetchReport(false);
+      return;
+    }
+
     const timer = window.setTimeout(() => void fetchReport(false), 150);
     return () => window.clearTimeout(timer);
-  }, [fetchReport]);
+  }, [fetchReport, search]);
 
   useEffect(() => {
     const refresh = () => {

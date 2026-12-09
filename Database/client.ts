@@ -80,7 +80,7 @@ async function upstashCacheCmd(
       },
       body: JSON.stringify(args),
       cache: "no-store",
-      signal: AbortSignal.timeout(1500),
+      signal: AbortSignal.timeout(500),
     });
     if (!res.ok) return null;
     const json = (await res.json()) as { result?: unknown };
@@ -112,7 +112,7 @@ export async function getTenantConfigCached(
         try {
           const parsed = JSON.parse(raw) as CachedTenantConfig;
           pruneCache(tenantConfigCache, now);
-          tenantConfigCache.set(tenantId, { data: parsed, expiresAt: now + 10_000 });
+          tenantConfigCache.set(tenantId, { data: parsed, expiresAt: now + 30_000 });
           return parsed;
         } catch {
           // Fallback to DB
@@ -144,7 +144,7 @@ export async function getTenantConfigCached(
   };
 
   pruneCache(tenantConfigCache, now);
-  tenantConfigCache.set(tenantId, { data, expiresAt: now + 10_000 });
+  tenantConfigCache.set(tenantId, { data, expiresAt: now + 30_000 });
   if (
     process.env.UPSTASH_REDIS_REST_URL &&
     process.env.UPSTASH_REDIS_REST_TOKEN
@@ -154,7 +154,7 @@ export async function getTenantConfigCached(
       `cache:tenant:${tenantId}`,
       JSON.stringify(data),
       "EX",
-      15,
+      30,
     ]).catch(() => {});
   }
   return data;
@@ -184,8 +184,8 @@ export function isTenantActive(config: CachedTenantConfig | null): boolean {
 
 /**
  * Verifies a server-side session ID.
- * Uses a fast 3s local cache + Upstash revocation marker when configured,
- * so revoked sessions reject immediately across serverless lambdas.
+ * Uses a 20s local cache + parallel Upstash revocation marker when configured,
+ * and updates lastSeenAt non-blockingly every 5 minutes.
  */
 export async function isSessionActiveCached(
   sessionId?: string | null
@@ -193,25 +193,25 @@ export async function isSessionActiveCached(
   if (!sessionId) return false;
 
   const now = Date.now();
-  if (
+  const hasUpstash = Boolean(
     process.env.UPSTASH_REDIS_REST_URL &&
-    process.env.UPSTASH_REDIS_REST_TOKEN
-  ) {
-    const revokedMarker = await upstashCacheCmd([
-      "GET",
-      `revoked:session:${sessionId}`,
-    ]);
+      process.env.UPSTASH_REDIS_REST_TOKEN
+  );
+  const checkRevokedMarker = () =>
+    hasUpstash
+      ? upstashCacheCmd(["GET", `revoked:session:${sessionId}`])
+      : Promise.resolve(null);
+
+  const cached = sessionStatusCache.get(sessionId);
+  if (cached && cached.expiresAt > now) {
+    const revokedMarker = await checkRevokedMarker();
     if (revokedMarker === "1") {
       sessionStatusCache.delete(sessionId);
       return false;
     }
-  }
-
-  const cached = sessionStatusCache.get(sessionId);
-  if (cached && cached.expiresAt > now) {
-    if (cached.active && now - cached.lastTouchAt > 60_000) {
+    if (cached.active && now - cached.lastTouchAt > 300_000) {
       cached.lastTouchAt = now;
-      await prisma.session
+      void prisma.session
         .update({
           where: { id: sessionId },
           data: { lastSeenAt: new Date(now) },
@@ -221,10 +221,18 @@ export async function isSessionActiveCached(
     return cached.active;
   }
 
-  const row = await prisma.session.findUnique({
-    where: { id: sessionId },
-    select: { revokedAt: true, expiresAt: true, lastSeenAt: true },
-  });
+  const [revokedMarker, row] = await Promise.all([
+    checkRevokedMarker(),
+    prisma.session.findUnique({
+      where: { id: sessionId },
+      select: { revokedAt: true, expiresAt: true, lastSeenAt: true },
+    }),
+  ]);
+
+  if (revokedMarker === "1") {
+    sessionStatusCache.delete(sessionId);
+    return false;
+  }
 
   const active = Boolean(
     row && !row.revokedAt && row.expiresAt.getTime() > now
@@ -233,12 +241,12 @@ export async function isSessionActiveCached(
   pruneCache(sessionStatusCache, now);
   sessionStatusCache.set(sessionId, {
     active,
-    expiresAt: now + 3_000,
+    expiresAt: now + 20_000,
     lastTouchAt: row?.lastSeenAt.getTime() || now,
   });
 
-  if (active && row && now - row.lastSeenAt.getTime() > 60_000) {
-    await prisma.session
+  if (active && row && now - row.lastSeenAt.getTime() > 300_000) {
+    void prisma.session
       .update({
         where: { id: sessionId },
         data: { lastSeenAt: new Date(now) },

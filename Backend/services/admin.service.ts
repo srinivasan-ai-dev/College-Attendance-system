@@ -1638,4 +1638,30 @@ export const adminService = {
 
     throw new ServiceError(`Direct delete not supported for ${table}`, 400);
   },
+
+  async getOverview(tenantId: string, currentSessionId?: string) {
+    assertTenantId(tenantId);
+    const [users, sessions, logs, batches] = await Promise.all([
+      adminService.listUsers(tenantId),
+      adminService.listActiveSessions(tenantId, currentSessionId),
+      adminService.listAuditLogs(tenantId, 50),
+      adminService.getBatchSummaries(tenantId),
+    ]);
+
+    return {
+      users: users.map((u) => ({
+        ...u,
+        createdAt: u.createdAt.toISOString(),
+      })),
+      sessions,
+      logs: logs.map((l) => ({
+        ...l,
+        details: (l.details as { summary?: string } | null) || null,
+        createdAt: l.createdAt.toISOString(),
+      })),
+      activeStudentCount: batches.activeStudentCount,
+      activeBatches: batches.activeBatches,
+      graduatedBatches: batches.graduatedBatches,
+    };
+  },
 };

@@ -96,11 +96,21 @@ type DbTableName =
   | "Tenant"
   | "AuditLog";
 
+export interface AdminOverviewData {
+  users: UserRow[];
+  sessions: ActiveSessionRow[];
+  logs: AuditLogRow[];
+  activeStudentCount: number;
+  activeBatches: BatchCount[];
+  graduatedBatches: BatchCount[];
+}
+
 interface AdminPanelViewProps {
   initialCollegeName: string;
   initialCutoffTime: string;
   initialDeptMap: Record<string, string>;
   currentUsername: string;
+  initialOverview?: AdminOverviewData;
 }
 
 type AdminTab = "students" | "users" | "sessions" | "database" | "settings";
@@ -141,6 +151,7 @@ export function AdminPanelView({
   initialCutoffTime,
   initialDeptMap,
   currentUsername,
+  initialOverview,
 }: AdminPanelViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>("students");
   const [banner, setBanner] = useState<{
@@ -161,7 +172,9 @@ export function AdminPanelView({
   const [excelPasteText, setExcelPasteText] = useState("");
   const [parsedRows, setParsedRows] = useState<ParsedStudentRow[]>([]);
   const [dragActive, setDragActive] = useState(false);
-  const [studentCount, setStudentCount] = useState<number | null>(null);
+  const [studentCount, setStudentCount] = useState<number | null>(
+    initialOverview?.activeStudentCount ?? null
+  );
   const [importProgress, setImportProgress] = useState<{
     done: number;
     total: number;
@@ -169,7 +182,7 @@ export function AdminPanelView({
   const csvFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Tab 2: Users
-  const [users, setUsers] = useState<UserRow[]>([]);
+  const [users, setUsers] = useState<UserRow[]>(initialOverview?.users || []);
   const [newUsername, setNewUsername] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newRole, setNewRole] = useState<UserRole>("SECURITY");
@@ -178,7 +191,9 @@ export function AdminPanelView({
   const [resetPasswordVal, setResetPasswordVal] = useState("");
 
   // Tab 3: Logged-In Devices & Sessions
-  const [sessions, setSessions] = useState<ActiveSessionRow[]>([]);
+  const [sessions, setSessions] = useState<ActiveSessionRow[]>(
+    initialOverview?.sessions || []
+  );
 
   // Tab 4: Database Explorer (Contextual Filters)
   const [dbTable, setDbTable] = useState<DbTableName>("Student");
@@ -209,15 +224,22 @@ export function AdminPanelView({
   );
   const [newCodeInput, setNewCodeInput] = useState("");
   const [newDeptNameInput, setNewDeptNameInput] = useState("");
-  const [activeBatches, setActiveBatches] = useState<BatchCount[]>([]);
-  const [graduatedBatches, setGraduatedBatches] = useState<BatchCount[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
+  const [activeBatches, setActiveBatches] = useState<BatchCount[]>(
+    initialOverview?.activeBatches || []
+  );
+  const [graduatedBatches, setGraduatedBatches] = useState<BatchCount[]>(
+    initialOverview?.graduatedBatches || []
+  );
+  const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>(
+    initialOverview?.logs || []
+  );
   const [panelRefreshing, setPanelRefreshing] = useState(false);
 
   const mountedRef = useRef(true);
   const bannerTimerRef = useRef<number | null>(null);
   const dbAbortRef = useRef<AbortController | null>(null);
   const panelAbortRef = useRef<AbortController | null>(null);
+  const skipInitialLoadRef = useRef(Boolean(initialOverview));
 
   useEffect(() => {
     mountedRef.current = true;
@@ -268,37 +290,19 @@ export function AdminPanelView({
 
       if (!silent) setPanelRefreshing(true);
       try {
-        const [usersData, sessData, logsData, batchData] = await Promise.all([
-          apiFetch<{ users?: UserRow[] }>("/api/admin/users", {
-            signal: controller.signal,
-            timeoutMs: 12000,
-          }),
-          apiFetch<{ sessions?: ActiveSessionRow[] }>("/api/admin/sessions", {
-            signal: controller.signal,
-            timeoutMs: 12000,
-          }),
-          apiFetch<{ logs?: AuditLogRow[] }>("/api/admin/audit-logs", {
-            signal: controller.signal,
-            timeoutMs: 12000,
-          }),
-          apiFetch<{
-            activeStudentCount?: number;
-            activeBatches?: BatchCount[];
-            graduatedBatches?: BatchCount[];
-          }>("/api/admin/students/batches", {
-            signal: controller.signal,
-            timeoutMs: 12000,
-          }),
-        ]);
+        const data = await apiFetch<AdminOverviewData>("/api/admin/overview", {
+          signal: controller.signal,
+          timeoutMs: 12000,
+        });
 
         if (!mountedRef.current || controller.signal.aborted) return;
-        setUsers(usersData.users || []);
-        setSessions(sessData.sessions || []);
-        setAuditLogs(logsData.logs || []);
-        setActiveBatches(batchData.activeBatches || []);
-        setGraduatedBatches(batchData.graduatedBatches || []);
-        if (typeof batchData.activeStudentCount === "number") {
-          setStudentCount(batchData.activeStudentCount);
+        setUsers(data.users || []);
+        setSessions(data.sessions || []);
+        setAuditLogs(data.logs || []);
+        setActiveBatches(data.activeBatches || []);
+        setGraduatedBatches(data.graduatedBatches || []);
+        if (typeof data.activeStudentCount === "number") {
+          setStudentCount(data.activeStudentCount);
         }
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
@@ -319,6 +323,10 @@ export function AdminPanelView({
   );
 
   useEffect(() => {
+    if (skipInitialLoadRef.current) {
+      skipInitialLoadRef.current = false;
+      return;
+    }
     void loadPanelData(false);
   }, [loadPanelData]);
 

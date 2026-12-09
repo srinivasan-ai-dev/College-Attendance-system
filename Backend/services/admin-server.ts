@@ -202,4 +202,9 @@ app.route("DELETE", "/db", ["SUPER_ADMIN"], async ({ body, user }) => ({
   ),
 }));
 
+app.route("GET", "/overview", ["SUPER_ADMIN"], async ({ user }) => ({
+  status: 200,
+  data: await adminService.getOverview(user!.tenantId!, user!.sessionId),
+}));
+
 app.start(PORT);

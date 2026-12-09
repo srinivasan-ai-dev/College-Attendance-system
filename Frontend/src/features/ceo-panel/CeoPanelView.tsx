@@ -116,19 +116,38 @@ function formatISTDateTime(value: unknown): string {
   }).format(d);
 }
 
-export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
-  const [summary, setSummary] = useState<PlatformSummary>({
-    totalTenants: 0,
-    activeTenants: 0,
-    totalStudents: 0,
-    totalUsers: 0,
-    todayScans: 0,
-    totalScans: 0,
-  });
-  const [tenants, setTenants] = useState<TenantRow[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
-  const [ceoSessions, setCeoSessions] = useState<CeoSessionRow[]>([]);
-  const [loading, setLoading] = useState(true);
+export interface CeoInitialData {
+  summary: PlatformSummary;
+  tenants: TenantRow[];
+  auditLogs: AuditLogRow[];
+  sessions: CeoSessionRow[];
+}
+
+export function CeoPanelView({
+  currentUsername,
+  initialData,
+}: {
+  currentUsername: string;
+  initialData?: CeoInitialData;
+}) {
+  const [summary, setSummary] = useState<PlatformSummary>(
+    initialData?.summary || {
+      totalTenants: 0,
+      activeTenants: 0,
+      totalStudents: 0,
+      totalUsers: 0,
+      todayScans: 0,
+      totalScans: 0,
+    }
+  );
+  const [tenants, setTenants] = useState<TenantRow[]>(initialData?.tenants || []);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>(
+    initialData?.auditLogs || []
+  );
+  const [ceoSessions, setCeoSessions] = useState<CeoSessionRow[]>(
+    initialData?.sessions || []
+  );
+  const [loading, setLoading] = useState(!initialData);
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState<
     "tenants" | "onboard" | "audit" | "account"
@@ -189,6 +208,7 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
   const mountedRef = useRef(true);
   const bannerTimerRef = useRef<number | null>(null);
   const overviewAbortRef = useRef<AbortController | null>(null);
+  const skipInitialLoadRef = useRef(Boolean(initialData));
 
   useEffect(() => {
     mountedRef.current = true;
@@ -273,6 +293,10 @@ export function CeoPanelView({ currentUsername }: { currentUsername: string }) {
   );
 
   useEffect(() => {
+    if (skipInitialLoadRef.current) {
+      skipInitialLoadRef.current = false;
+      return;
+    }
     void loadOverview(false);
   }, [loadOverview]);
 

@@ -24,9 +24,21 @@ import { downloadCsv, excelText } from "@/lib/csvExport";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 import type { ReportEntry } from "@/features/staff-dashboard/StaffDashboardView";
 
+export interface DeanInitialReport {
+  entries: ReportEntry[];
+  deptCounts: Record<string, number>;
+  kpis: {
+    totalEntries: number;
+    repeatOffenders: number;
+    avgMinutesLate: number;
+  };
+  truncated: boolean;
+}
+
 interface DeanOverviewViewProps {
   departments: string[];
   role: "DEAN" | "SUPER_ADMIN";
+  initialReport?: DeanInitialReport;
 }
 
 type DateRange = "today" | "7d" | "30d";
@@ -40,22 +52,32 @@ interface TrendPoint {
   avgMinutes: number;
 }
 
-export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
+export function DeanOverviewView({
+  departments,
+  role,
+  initialReport,
+}: DeanOverviewViewProps) {
   const [range, setRange] = useState<DateRange>("today");
   const [department, setDepartment] = useState<string>("all");
   const [year, setYear] = useState<YearFilter>("all");
   const [sortBy, setSortBy] = useState<SortBy>("recent");
   const [unregisteredOnly, setUnregisteredOnly] = useState(false);
 
-  const [entries, setEntries] = useState<ReportEntry[]>([]);
-  const [deptCounts, setDeptCounts] = useState<Record<string, number>>({});
-  const [kpis, setKpis] = useState({
-    totalEntries: 0,
-    repeatOffenders: 0,
-    avgMinutesLate: 0,
-  });
-  const [truncated, setTruncated] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [entries, setEntries] = useState<ReportEntry[]>(
+    initialReport?.entries || []
+  );
+  const [deptCounts, setDeptCounts] = useState<Record<string, number>>(
+    initialReport?.deptCounts || {}
+  );
+  const [kpis, setKpis] = useState(
+    initialReport?.kpis || {
+      totalEntries: 0,
+      repeatOffenders: 0,
+      avgMinutesLate: 0,
+    }
+  );
+  const [truncated, setTruncated] = useState(Boolean(initialReport?.truncated));
+  const [loading, setLoading] = useState(!initialReport);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTrendKey, setActiveTrendKey] = useState<string | null>(null);
@@ -76,6 +98,7 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   const mountedRef = useRef(true);
   const statusTimerRef = useRef<number | null>(null);
   const reportAbortRef = useRef<AbortController | null>(null);
+  const skipInitialFetchRef = useRef(Boolean(initialReport));
 
   useEffect(() => {
     mountedRef.current = true;
@@ -161,6 +184,10 @@ export function DeanOverviewView({ departments, role }: DeanOverviewViewProps) {
   );
 
   useEffect(() => {
+    if (skipInitialFetchRef.current) {
+      skipInitialFetchRef.current = false;
+      return;
+    }
     void fetchReport(false);
   }, [fetchReport]);
 

@@ -70,14 +70,17 @@ async function resolveAuthenticatedUser(
   const verified = await verifyAuthToken(authHeader.slice(7));
   if (!verified) return null;
 
-  const sessionValid = await isSessionActiveCached(verified.sessionId);
-  if (!sessionValid) return null;
-
-  if (verified.role !== "CEO") {
-    if (!verified.tenantId) return null;
-    const config = await getTenantConfigCached(verified.tenantId);
-    if (!isTenantActive(config)) return null;
+  if (verified.role === "CEO") {
+    const sessionValid = await isSessionActiveCached(verified.sessionId);
+    return sessionValid ? verified : null;
   }
+
+  if (!verified.tenantId) return null;
+  const [sessionValid, config] = await Promise.all([
+    isSessionActiveCached(verified.sessionId),
+    getTenantConfigCached(verified.tenantId),
+  ]);
+  if (!sessionValid || !isTenantActive(config)) return null;
 
   return verified;
 }

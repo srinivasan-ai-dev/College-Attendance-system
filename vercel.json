@@ -1,4 +1,5 @@
 {
   "buildCommand": "npm run build",
-  "outputDirectory": "Frontend/.next"
+  "outputDirectory": "Frontend/.next",
+  "regions": ["sin1"]
 }

@@ -76,6 +76,7 @@ interface ScannerViewProps {
   cutoffTime: string;
   deptMap: Record<string, string>;
   initialTodayKey: string;
+  initialEntries?: TodayEntry[];
 }
 
 function notifyAttendanceSync() {
@@ -241,6 +242,7 @@ export function ScannerView({
   cutoffTime: initialCutoff,
   deptMap: initialDeptMap,
   initialTodayKey,
+  initialEntries,
 }: ScannerViewProps) {
   const idbStudentsKey = `gatepass_students_${cacheScope}_v3`;
   const idbQueueKey = `gatepass_offline_queue_${cacheScope}_v3`;
@@ -255,7 +257,8 @@ export function ScannerView({
   const [queuedCount, setQueuedCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
 
-  const [entries, setEntries] = useState<TodayEntry[]>([]);
+  const [entries, setEntries] = useState<TodayEntry[]>(initialEntries || []);
+  const skipInitialTodayFetchRef = useRef(Boolean(initialEntries));
   const [byRegNo, setByRegNo] = useState<Record<string, CachedStudent>>({});
 
   const [cameraActive, setCameraActive] = useState(false);
@@ -445,10 +448,15 @@ export function ScannerView({
         cachedTodayServer = storedToday.entries;
       }
 
+      const seedEntries =
+        initialEntries && initialEntries.length > 0
+          ? initialEntries
+          : cachedTodayServer;
+
       if (mountedRef.current) {
         setTodayDateKey(activeKey);
         setEntries(
-          mergeEntriesWithQueue(cachedTodayServer, initialQueue, activeKey, username)
+          mergeEntriesWithQueue(seedEntries, initialQueue, activeKey, username)
         );
       }
 
@@ -467,6 +475,9 @@ export function ScannerView({
     if (!navigator.onLine) return;
 
     const epochBefore = entriesEpochRef.current;
+    const useInitialToday = skipInitialTodayFetchRef.current;
+    skipInitialTodayFetchRef.current = false;
+
     try {
       const [cacheData, todayData] = await Promise.all([
         apiFetch<{
@@ -474,9 +485,11 @@ export function ScannerView({
           cutoffTime?: string;
           deptMap?: Record<string, string>;
         }>("/api/students/cache", { timeoutMs: 12000 }),
-        apiFetch<{ entries?: TodayEntry[] }>("/api/attendance?range=today", {
-          timeoutMs: 8000,
-        }),
+        useInitialToday
+          ? Promise.resolve({ entries: initialEntries || [] })
+          : apiFetch<{ entries?: TodayEntry[] }>("/api/attendance?range=today", {
+              timeoutMs: 8000,
+            }),
       ]);
 
       const map: Record<string, CachedStudent> = cacheData.students || {};
@@ -514,6 +527,7 @@ export function ScannerView({
     idbTodayKey,
     initialCutoff,
     initialDeptMap,
+    initialEntries,
     username,
     withQueueLock,
   ]);
@@ -947,36 +961,16 @@ export function ScannerView({
         let cameraTarget: string | { facingMode: string } = {
           facingMode: "environment",
         };
-
-        try {
-          const detected = await Html5Qrcode.getCameras();
-          if (!mountedRef.current || cameraStartSeqRef.current !== seq) {
-            return;
+        if (typeof explicitIdx === "number" && cameras[explicitIdx]) {
+          setActiveCameraIdx(explicitIdx);
+          cameraTarget = cameras[explicitIdx].id;
+        } else {
+          try {
+            const cachedCamId = window.sessionStorage.getItem("gatepass_cam_id");
+            if (cachedCamId) cameraTarget = cachedCamId;
+          } catch {
+            // Ignore sessionStorage errors
           }
-          if (detected.length > 0) {
-            const list = detected.map((d) => ({
-              id: d.id,
-              label: d.label || "Camera",
-            }));
-            setCameras(list);
-            if (typeof explicitIdx === "number" && list[explicitIdx]) {
-              setActiveCameraIdx(explicitIdx);
-              cameraTarget = list[explicitIdx].id;
-            } else {
-              const backIdx = list.findIndex((c) =>
-                /back|rear|environment/i.test(c.label)
-              );
-              const chosenIdx = backIdx >= 0 ? backIdx : 0;
-              setActiveCameraIdx(chosenIdx);
-              cameraTarget = list[chosenIdx].id;
-            }
-          }
-        } catch {
-          // Use facingMode fallback
-        }
-
-        if (!mountedRef.current || cameraStartSeqRef.current !== seq) {
-          return;
         }
 
         const html5QrCode = new Html5Qrcode("qr-reader-viewport", {
@@ -986,14 +980,17 @@ export function ScannerView({
         });
         scannerRef.current = html5QrCode;
 
-        const baseConstraint =
-          typeof cameraTarget === "string"
-            ? { deviceId: { exact: cameraTarget } }
-            : { facingMode: { ideal: "environment" } };
+        const runStart = async (
+          target: string | { facingMode: string },
+          highRes: boolean
+        ) => {
+          const baseConstraint =
+            typeof target === "string"
+              ? { deviceId: { exact: target } }
+              : { facingMode: { ideal: "environment" } };
 
-        const runStart = async (highRes: boolean) => {
           await html5QrCode.start(
-            cameraTarget,
+            target,
             {
               fps: 24,
               disableFlip: false,
@@ -1011,17 +1008,23 @@ export function ScannerView({
         };
 
         try {
-          await runStart(true);
-        } catch (highResErr) {
-          const name = highResErr instanceof Error ? highResErr.name : "";
-          const msg = highResErr instanceof Error ? highResErr.message : "";
+          await runStart(cameraTarget, true);
+        } catch (startErr) {
+          const name = startErr instanceof Error ? startErr.name : "";
+          const msg = startErr instanceof Error ? startErr.message : "";
           if (
+            typeof cameraTarget === "string" ||
             name === "OverconstrainedError" ||
-            /overconstrained|constraint/i.test(msg)
+            /overconstrained|constraint|notfound/i.test(msg)
           ) {
-            await runStart(false);
+            try {
+              window.sessionStorage.removeItem("gatepass_cam_id");
+            } catch {
+              // Ignore
+            }
+            await runStart({ facingMode: "environment" }, false);
           } else {
-            throw highResErr;
+            throw startErr;
           }
         }
 
@@ -1041,7 +1044,31 @@ export function ScannerView({
         isScanningRef.current = true;
         setCameraActive(true);
         setCameraStarting(false);
-        inspectTimerRef.current = window.setTimeout(inspectTrackCapabilities, 300);
+        inspectTimerRef.current = window.setTimeout(inspectTrackCapabilities, 250);
+
+        // Enumerate devices asynchronously after stream opens so startup never blocks
+        void Html5Qrcode.getCameras()
+          .then((detected) => {
+            if (!mountedRef.current || detected.length === 0) return;
+            const list = detected.map((d) => ({
+              id: d.id,
+              label: d.label || "Camera",
+            }));
+            setCameras(list);
+            if (typeof explicitIdx !== "number") {
+              const backIdx = list.findIndex((c) =>
+                /back|rear|environment/i.test(c.label)
+              );
+              const chosenIdx = backIdx >= 0 ? backIdx : 0;
+              setActiveCameraIdx(chosenIdx);
+              try {
+                window.sessionStorage.setItem("gatepass_cam_id", list[chosenIdx].id);
+              } catch {
+                // Ignore
+              }
+            }
+          })
+          .catch(() => {});
       } catch (err) {
         if (mountedRef.current && cameraStartSeqRef.current === seq) {
           scannerRef.current = null;

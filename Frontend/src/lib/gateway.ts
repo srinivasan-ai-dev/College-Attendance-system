@@ -122,7 +122,33 @@ export async function requireApiAuth(
     };
   }
 
-  const sessionValid = await isSessionActiveCached(user.sessionId);
+  if (user.role === "CEO") {
+    const sessionValid = await isSessionActiveCached(user.sessionId);
+    if (!sessionValid) {
+      return {
+        error: NextResponse.json(
+          { error: "Session revoked or expired. Please sign in again." },
+          { status: 401 }
+        ),
+      };
+    }
+    return { user, token };
+  }
+
+  if (!user.tenantId) {
+    return {
+      error: NextResponse.json(
+        { error: "Invalid campus session" },
+        { status: 403 }
+      ),
+    };
+  }
+
+  const [sessionValid, config] = await Promise.all([
+    isSessionActiveCached(user.sessionId),
+    getTenantConfigCached(user.tenantId),
+  ]);
+
   if (!sessionValid) {
     return {
       error: NextResponse.json(
@@ -132,28 +158,16 @@ export async function requireApiAuth(
     };
   }
 
-  if (user.role !== "CEO") {
-    if (!user.tenantId) {
-      return {
-        error: NextResponse.json(
-          { error: "Invalid campus session" },
-          { status: 403 }
-        ),
-      };
-    }
-
-    const config = await getTenantConfigCached(user.tenantId);
-    if (!isTenantActive(config)) {
-      return {
-        error: NextResponse.json(
-          {
-            error:
-              "This campus portal is temporarily suspended or expired.",
-          },
-          { status: 403 }
-        ),
-      };
-    }
+  if (!isTenantActive(config)) {
+    return {
+      error: NextResponse.json(
+        {
+          error:
+            "This campus portal is temporarily suspended or expired.",
+        },
+        { status: 403 }
+      ),
+    };
   }
 
   return { user, token };
@@ -171,12 +185,14 @@ export async function requirePageSession(
     redirect("/login");
   }
 
-  const sessionValid = await isSessionActiveCached(user.sessionId);
+  const [sessionValid, config] = await Promise.all([
+    isSessionActiveCached(user.sessionId),
+    getTenantConfigCached(user.tenantId),
+  ]);
   if (!sessionValid) {
     redirect("/login?reason=revoked");
   }
 
-  const config = await getTenantConfigCached(user.tenantId);
   if (!config || !isTenantActive(config)) {
     redirect("/login?reason=suspended");
   }
