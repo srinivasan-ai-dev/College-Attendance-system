@@ -1,5 +1,4 @@
 import { redirect } from "next/navigation";
-import { analyticsService } from "@backend/services/analytics.service";
 import { requirePageSession } from "@/lib/gateway";
 import { Shell } from "@/features/shared/Shell";
 import { TopNav } from "@/features/shared/TopNav";
@@ -18,14 +17,6 @@ export default async function DashboardPage() {
       ? user.department!
       : departments[0] || "CSE";
 
-  const initialReport = await analyticsService.getAttendanceReport(user, {
-    range: "today",
-    department: initialDepartment,
-    year: "all",
-    sort: "recent",
-    search: "",
-  });
-
   return (
     <Shell>
       <TopNav
@@ -38,7 +29,6 @@ export default async function DashboardPage() {
         initialDepartment={initialDepartment}
         departments={departments}
         canSwitchDepartment={user.role === "SUPER_ADMIN"}
-        initialReport={initialReport}
       />
     </Shell>
   );

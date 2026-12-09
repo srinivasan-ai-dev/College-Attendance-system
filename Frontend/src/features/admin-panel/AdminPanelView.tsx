@@ -1,7 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import Papa from "papaparse";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Upload,
   Users,
@@ -33,7 +32,12 @@ import {
   parseRegisterNumber,
 } from "@backend/shared/auParser";
 import type { UserRole } from "@backend/shared/authMiddleware";
-import { ApiFetchError, apiFetch } from "@/lib/apiClient";
+import {
+  ApiFetchError,
+  apiFetch,
+  readSwrCache,
+  writeSwrCache,
+} from "@/lib/apiClient";
 import { PasswordInput } from "@/features/shared/PasswordInput";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 
@@ -304,6 +308,7 @@ export function AdminPanelView({
         if (typeof data.activeStudentCount === "number") {
           setStudentCount(data.activeStudentCount);
         }
+        writeSwrCache("admin:overview", data);
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
         if (err instanceof ApiFetchError && err.redirected) return;
@@ -322,13 +327,27 @@ export function AdminPanelView({
     [showBanner]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (skipInitialLoadRef.current) {
       skipInitialLoadRef.current = false;
+      if (initialOverview) writeSwrCache("admin:overview", initialOverview);
       return;
     }
-    void loadPanelData(false);
-  }, [loadPanelData]);
+    const cached = readSwrCache<AdminOverviewData>("admin:overview");
+    if (cached) {
+      setUsers(cached.users || []);
+      setSessions(cached.sessions || []);
+      setAuditLogs(cached.logs || []);
+      setActiveBatches(cached.activeBatches || []);
+      setGraduatedBatches(cached.graduatedBatches || []);
+      if (typeof cached.activeStudentCount === "number") {
+        setStudentCount(cached.activeStudentCount);
+      }
+      void loadPanelData(true);
+    } else {
+      void loadPanelData(false);
+    }
+  }, [initialOverview, loadPanelData]);
 
   useEffect(() => {
     const refresh = () => {
@@ -420,7 +439,8 @@ export function AdminPanelView({
     );
   };
 
-  const handleCsvFile = (file: File) => {
+  const handleCsvFile = async (file: File) => {
+    const Papa = (await import("papaparse")).default;
     Papa.parse<Record<string, string>>(file, {
       header: true,
       skipEmptyLines: true,

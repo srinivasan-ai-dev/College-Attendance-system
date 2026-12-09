@@ -1,6 +1,6 @@
 import http from "node:http";
 import {
-  getTenantConfigCached,
+  getSessionAndTenantCached,
   isSessionActiveCached,
   isTenantActive,
 } from "../../Database/client";
@@ -76,10 +76,10 @@ async function resolveAuthenticatedUser(
   }
 
   if (!verified.tenantId) return null;
-  const [sessionValid, config] = await Promise.all([
-    isSessionActiveCached(verified.sessionId),
-    getTenantConfigCached(verified.tenantId),
-  ]);
+  const { sessionValid, config } = await getSessionAndTenantCached(
+    verified.sessionId,
+    verified.tenantId
+  );
   if (!sessionValid || !isTenantActive(config)) return null;
 
   return verified;

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LogOut, ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { UserRole } from "@backend/shared/authMiddleware";
 import { purgeClientAuthCaches } from "@/lib/apiClient";
 
@@ -29,6 +29,11 @@ export function TopNav({
 }: TopNavProps) {
   const pathname = usePathname();
   const [loggingOut, setLoggingOut] = useState(false);
+  const [navPending, setNavPending] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNavPending(null);
+  }, [pathname]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -73,8 +78,12 @@ export function TopNav({
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch={false}
+                  onClick={() => {
+                    if (item.href !== pathname) setNavPending(item.href);
+                  }}
                   className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-all duration-150 ${
-                    pathname === item.href
+                    pathname === item.href || navPending === item.href
                       ? "bg-[#09090B] text-white"
                       : "text-[#3F3F46] hover:text-[#09090B] hover:bg-[#FAFAFA]"
                   }`}
@@ -114,8 +123,12 @@ export function TopNav({
             <Link
               key={item.href}
               href={item.href}
+              prefetch={false}
+              onClick={() => {
+                if (item.href !== pathname) setNavPending(item.href);
+              }}
               className={`truncate text-center rounded-md py-1.5 text-xs font-medium transition-all duration-150 ${
-                pathname === item.href
+                pathname === item.href || navPending === item.href
                   ? "bg-[#09090B] text-white"
                   : "text-[#3F3F46]"
               }`}
@@ -124,6 +137,11 @@ export function TopNav({
             </Link>
           ))}
         </nav>
+      )}
+      {navPending && (
+        <div className="h-0.5 w-full overflow-hidden bg-[#E5E7EB]">
+          <div className="h-full w-1/2 animate-pulse bg-[#09090B]" />
+        </div>
       )}
     </header>
   );

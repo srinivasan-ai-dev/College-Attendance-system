@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Download, Search, Users, AlertCircle, Clock, X, RefreshCw } from "lucide-react";
 import {
   formatEntryReason,
@@ -8,7 +8,12 @@ import {
   formatYearLabel,
   getISTParts,
 } from "@backend/shared/auParser";
-import { ApiFetchError, apiFetch } from "@/lib/apiClient";
+import {
+  ApiFetchError,
+  apiFetch,
+  readSwrCache,
+  writeSwrCache,
+} from "@/lib/apiClient";
 import { downloadCsv, excelText } from "@/lib/csvExport";
 
 export interface ReportEntry {
@@ -109,16 +114,23 @@ export function StaffDashboardView({
         });
 
         if (!mountedRef.current || controller.signal.aborted) return;
-        setEntries(data.entries || []);
-        setKpis(
-          data.kpis || {
+        const nextReport: StaffInitialReport = {
+          entries: data.entries || [],
+          kpis: data.kpis || {
             totalEntries: 0,
             repeatOffenders: 0,
             avgMinutesLate: 0,
-          }
-        );
-        setTruncated(Boolean(data.truncated));
+          },
+          truncated: Boolean(data.truncated),
+        };
+        setEntries(nextReport.entries);
+        setKpis(nextReport.kpis);
+        setTruncated(nextReport.truncated);
         setErrorMsg(null);
+        writeSwrCache(
+          `staff:${selectedDept}:${range}:${year}:${search.trim()}`,
+          nextReport
+        );
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
         if (err instanceof ApiFetchError && err.redirected) return;
@@ -138,14 +150,32 @@ export function StaffDashboardView({
     [range, year, search, canSwitchDepartment, selectedDept]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (skipInitialFetchRef.current) {
       skipInitialFetchRef.current = false;
       prevSearchRef.current = search;
+      if (initialReport) {
+        writeSwrCache(
+          `staff:${selectedDept}:${range}:${year}:${search.trim()}`,
+          initialReport
+        );
+      }
       return;
     }
+
+    const swrKey = `staff:${selectedDept}:${range}:${year}:${search.trim()}`;
+    const cached = readSwrCache<StaffInitialReport>(swrKey);
     const searchChanged = prevSearchRef.current !== search;
     prevSearchRef.current = search;
+
+    if (cached) {
+      setEntries(cached.entries);
+      setKpis(cached.kpis);
+      setTruncated(cached.truncated);
+      setLoading(false);
+      void fetchReport(true);
+      return;
+    }
 
     if (!searchChanged) {
       void fetchReport(false);
@@ -154,7 +184,7 @@ export function StaffDashboardView({
 
     const timer = window.setTimeout(() => void fetchReport(false), 150);
     return () => window.clearTimeout(timer);
-  }, [fetchReport, search]);
+  }, [fetchReport, initialReport, range, search, selectedDept, year]);
 
   useEffect(() => {
     const refresh = () => {

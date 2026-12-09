@@ -3,12 +3,61 @@
 import { del, keys } from "idb-keyval";
 
 const SCANNER_SW_CACHE = "gatepass-scanner-v4";
+const SWR_PREFIX = "gatepass_swr_";
 let authRedirectStarted = false;
+
+export function readSwrCache<T>(key: string, maxAgeMs = 120_000): T | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${SWR_PREFIX}${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; data?: T };
+    if (
+      typeof parsed.savedAt !== "number" ||
+      Date.now() - parsed.savedAt > maxAgeMs ||
+      parsed.data === undefined
+    ) {
+      return null;
+    }
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+export function writeSwrCache<T>(key: string, data: T): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      `${SWR_PREFIX}${key}`,
+      JSON.stringify({ savedAt: Date.now(), data })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export async function purgeClientAuthCaches(options?: {
   keepOfflineQueue?: boolean;
 }): Promise<void> {
   const keepOfflineQueue = options?.keepOfflineQueue ?? true;
+
+  try {
+    if (typeof window !== "undefined") {
+      const toRemove: string[] = [];
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const key = window.sessionStorage.key(i);
+        if (key && key.startsWith(SWR_PREFIX)) {
+          toRemove.push(key);
+        }
+      }
+      for (const key of toRemove) {
+        window.sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Ignore sessionStorage errors
+  }
 
   try {
     if (typeof window !== "undefined" && "caches" in window) {

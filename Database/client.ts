@@ -257,6 +257,136 @@ export async function isSessionActiveCached(
   return active;
 }
 
+/**
+ * Validates session + fetches tenant config in a SINGLE SQL query when either
+ * local cache entry misses, eliminating two sequential DB roundtrips on cold start.
+ */
+export async function getSessionAndTenantCached(
+  sessionId?: string | null,
+  tenantId?: string | null
+): Promise<{ sessionValid: boolean; config: CachedTenantConfig | null }> {
+  if (!sessionId || !tenantId) {
+    return { sessionValid: false, config: null };
+  }
+
+  const now = Date.now();
+  const hasUpstash = Boolean(
+    process.env.UPSTASH_REDIS_REST_URL &&
+      process.env.UPSTASH_REDIS_REST_TOKEN
+  );
+  const checkRevokedMarker = () =>
+    hasUpstash
+      ? upstashCacheCmd(["GET", `revoked:session:${sessionId}`])
+      : Promise.resolve(null);
+
+  const cachedSession = sessionStatusCache.get(sessionId);
+  const cachedTenant = tenantConfigCache.get(tenantId);
+
+  if (
+    cachedSession &&
+    cachedSession.expiresAt > now &&
+    cachedTenant &&
+    cachedTenant.expiresAt > now
+  ) {
+    const revokedMarker = await checkRevokedMarker();
+    if (revokedMarker === "1") {
+      sessionStatusCache.delete(sessionId);
+      return { sessionValid: false, config: cachedTenant.data };
+    }
+    if (cachedSession.active && now - cachedSession.lastTouchAt > 300_000) {
+      cachedSession.lastTouchAt = now;
+      void prisma.session
+        .update({
+          where: { id: sessionId },
+          data: { lastSeenAt: new Date(now) },
+        })
+        .catch(() => {});
+    }
+    return { sessionValid: cachedSession.active, config: cachedTenant.data };
+  }
+
+  const [revokedMarker, row] = await Promise.all([
+    checkRevokedMarker(),
+    prisma.session.findUnique({
+      where: { id: sessionId },
+      select: {
+        tenantId: true,
+        revokedAt: true,
+        expiresAt: true,
+        lastSeenAt: true,
+        tenant: {
+          select: {
+            id: true,
+            slug: true,
+            name: true,
+            cutoffTime: true,
+            deptMapJson: true,
+            plan: true,
+            maxStudents: true,
+            maxUsers: true,
+            isActive: true,
+            expiresAt: true,
+          },
+        },
+      },
+    }),
+  ]);
+
+  if (revokedMarker === "1") {
+    sessionStatusCache.delete(sessionId);
+    return { sessionValid: false, config: null };
+  }
+
+  const active = Boolean(
+    row &&
+      !row.revokedAt &&
+      row.expiresAt.getTime() > now &&
+      row.tenantId === tenantId
+  );
+
+  pruneCache(sessionStatusCache, now);
+  sessionStatusCache.set(sessionId, {
+    active,
+    expiresAt: now + 20_000,
+    lastTouchAt: row?.lastSeenAt.getTime() || now,
+  });
+
+  if (active && row && now - row.lastSeenAt.getTime() > 300_000) {
+    void prisma.session
+      .update({
+        where: { id: sessionId },
+        data: { lastSeenAt: new Date(now) },
+      })
+      .catch(() => {});
+  }
+
+  let config: CachedTenantConfig | null = null;
+  if (row?.tenant && row.tenant.id === tenantId) {
+    const t = row.tenant;
+    config = {
+      id: t.id,
+      slug: t.slug,
+      collegeName: t.name,
+      cutoffTime: t.cutoffTime,
+      deptMap:
+        t.deptMapJson && typeof t.deptMapJson === "object"
+          ? (t.deptMapJson as Record<string, string>)
+          : DEFAULT_TENANT_DEPT_MAP,
+      plan: t.plan,
+      maxStudents: t.maxStudents,
+      maxUsers: t.maxUsers,
+      isActive: t.isActive,
+      expiresAt: t.expiresAt ? t.expiresAt.toISOString() : null,
+    };
+    pruneCache(tenantConfigCache, now);
+    tenantConfigCache.set(tenantId, { data: config, expiresAt: now + 30_000 });
+  } else if (active) {
+    config = await getTenantConfigCached(tenantId);
+  }
+
+  return { sessionValid: active, config };
+}
+
 export function invalidateSessionCache(sessionId?: string): void {
   if (sessionId) {
     sessionStatusCache.delete(sessionId);

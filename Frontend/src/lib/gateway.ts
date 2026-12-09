@@ -11,7 +11,7 @@ import {
 import { ServiceError } from "@backend/shared/httpServer";
 import {
   CachedTenantConfig,
-  getTenantConfigCached,
+  getSessionAndTenantCached,
   isSessionActiveCached,
   isTenantActive,
 } from "@db/client";
@@ -144,10 +144,10 @@ export async function requireApiAuth(
     };
   }
 
-  const [sessionValid, config] = await Promise.all([
-    isSessionActiveCached(user.sessionId),
-    getTenantConfigCached(user.tenantId),
-  ]);
+  const { sessionValid, config } = await getSessionAndTenantCached(
+    user.sessionId,
+    user.tenantId
+  );
 
   if (!sessionValid) {
     return {
@@ -185,10 +185,10 @@ export async function requirePageSession(
     redirect("/login");
   }
 
-  const [sessionValid, config] = await Promise.all([
-    isSessionActiveCached(user.sessionId),
-    getTenantConfigCached(user.tenantId),
-  ]);
+  const { sessionValid, config } = await getSessionAndTenantCached(
+    user.sessionId,
+    user.tenantId
+  );
   if (!sessionValid) {
     redirect("/login?reason=revoked");
   }

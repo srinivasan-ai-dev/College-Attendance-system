@@ -1,6 +1,5 @@
 import crypto from "node:crypto";
 import { getISTParts } from "@backend/shared/auParser";
-import { analyticsService } from "@backend/services/analytics.service";
 import { requirePageSession } from "@/lib/gateway";
 import { Shell } from "@/features/shared/Shell";
 import { TopNav } from "@/features/shared/TopNav";
@@ -14,13 +13,6 @@ export default async function ScanPage() {
     .update(user.tenantId)
     .digest("hex")
     .slice(0, 12);
-
-  const initialReport = await analyticsService.getAttendanceReport(user, {
-    range: "today",
-    year: "all",
-    sort: "recent",
-    search: "",
-  });
 
   return (
     <Shell>
@@ -36,7 +28,6 @@ export default async function ScanPage() {
         cutoffTime={config.cutoffTime}
         deptMap={config.deptMap}
         initialTodayKey={initialTodayKey}
-        initialEntries={initialReport.entries}
       />
     </Shell>
   );

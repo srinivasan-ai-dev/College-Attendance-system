@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Download,
   Users,
@@ -19,7 +26,12 @@ import {
   formatYearLabel,
   getISTParts,
 } from "@backend/shared/auParser";
-import { ApiFetchError, apiFetch } from "@/lib/apiClient";
+import {
+  ApiFetchError,
+  apiFetch,
+  readSwrCache,
+  writeSwrCache,
+} from "@/lib/apiClient";
 import { downloadCsv, excelText } from "@/lib/csvExport";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 import type { ReportEntry } from "@/features/staff-dashboard/StaffDashboardView";
@@ -52,6 +64,37 @@ interface TrendPoint {
   avgMinutes: number;
 }
 
+function buildSmoothAreaPaths(
+  pts: Array<{ x: number; y: number }>,
+  bottomY: number
+): { linePath: string; areaPath: string } {
+  if (pts.length === 0) return { linePath: "", areaPath: "" };
+  if (pts.length === 1) {
+    const p = pts[0];
+    return {
+      linePath: `M ${p.x - 16} ${p.y} L ${p.x + 16} ${p.y}`,
+      areaPath: `M ${p.x - 16} ${bottomY} L ${p.x - 16} ${p.y} L ${
+        p.x + 16
+      } ${p.y} L ${p.x + 16} ${bottomY} Z`,
+    };
+  }
+
+  let linePath = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const midX = ((prev.x + curr.x) / 2).toFixed(1);
+    linePath += ` C ${midX} ${prev.y.toFixed(1)}, ${midX} ${curr.y.toFixed(
+      1
+    )}, ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
+  }
+
+  const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(
+    1
+  )} ${bottomY.toFixed(1)} L ${pts[0].x.toFixed(1)} ${bottomY.toFixed(1)} Z`;
+  return { linePath, areaPath };
+}
+
 export function DeanOverviewView({
   departments,
   role,
@@ -81,6 +124,9 @@ export function DeanOverviewView({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTrendKey, setActiveTrendKey] = useState<string | null>(null);
+  const [chartMetric, setChartMetric] = useState<"count" | "avgMinutes">(
+    "count"
+  );
 
   const [resolvingEntry, setResolvingEntry] = useState<ReportEntry | null>(null);
   const [resolveName, setResolveName] = useState("");
@@ -153,17 +199,27 @@ export function DeanOverviewView({
         });
 
         if (!mountedRef.current || controller.signal.aborted) return;
-        setEntries(data.entries || []);
-        setDeptCounts(data.deptCounts || {});
-        setKpis(
-          data.kpis || {
+        const nextReport: DeanInitialReport = {
+          entries: data.entries || [],
+          deptCounts: data.deptCounts || {},
+          kpis: data.kpis || {
             totalEntries: 0,
             repeatOffenders: 0,
             avgMinutesLate: 0,
-          }
-        );
-        setTruncated(Boolean(data.truncated));
+          },
+          truncated: Boolean(data.truncated),
+        };
+        setEntries(nextReport.entries);
+        setDeptCounts(nextReport.deptCounts);
+        setKpis(nextReport.kpis);
+        setTruncated(nextReport.truncated);
         setErrorMsg(null);
+        writeSwrCache(
+          `dean:${range}:${department}:${year}:${sortBy}:${
+            unregisteredOnly ? 1 : 0
+          }`,
+          nextReport
+        );
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
         if (err instanceof ApiFetchError && err.redirected) return;
@@ -183,13 +239,35 @@ export function DeanOverviewView({
     [range, department, year, sortBy, unregisteredOnly]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (skipInitialFetchRef.current) {
       skipInitialFetchRef.current = false;
+      if (initialReport) {
+        writeSwrCache(
+          `dean:${range}:${department}:${year}:${sortBy}:${
+            unregisteredOnly ? 1 : 0
+          }`,
+          initialReport
+        );
+      }
       return;
     }
-    void fetchReport(false);
-  }, [fetchReport]);
+
+    const swrKey = `dean:${range}:${department}:${year}:${sortBy}:${
+      unregisteredOnly ? 1 : 0
+    }`;
+    const cached = readSwrCache<DeanInitialReport>(swrKey);
+    if (cached) {
+      setEntries(cached.entries);
+      setDeptCounts(cached.deptCounts);
+      setKpis(cached.kpis);
+      setTruncated(cached.truncated);
+      setLoading(false);
+      void fetchReport(true);
+    } else {
+      void fetchReport(false);
+    }
+  }, [fetchReport, initialReport, range, department, year, sortBy, unregisteredOnly]);
 
   useEffect(() => {
     const refresh = () => {
@@ -358,38 +436,76 @@ export function DeanOverviewView({
     const points: TrendPoint[] = [];
 
     if (range === "today" && entries.length > 0) {
-      const buckets = new Map<number, { count: number; totalMins: number }>();
-      let minSlot = 17; // 08:30
-      let maxSlot = 23; // 11:30
+      let minSlot = 47;
+      let maxSlot = 0;
 
       for (const e of entries) {
         const { hour, minute } = getISTParts(new Date(e.timestamp));
         const slotIdx = hour * 2 + (minute >= 30 ? 1 : 0);
         if (slotIdx < minSlot) minSlot = slotIdx;
         if (slotIdx > maxSlot) maxSlot = slotIdx;
-        const cur = buckets.get(slotIdx) || { count: 0, totalMins: 0 };
-        cur.count += 1;
-        cur.totalMins += e.minutesLate;
-        buckets.set(slotIdx, cur);
       }
 
-      for (let s = minSlot; s <= maxSlot; s++) {
-        // Keep all populated slots + core morning window; omit distant empty middle gaps if span > 14
-        const bucket = buckets.get(s);
-        if (maxSlot - minSlot > 14 && !bucket && (s < 17 || s > 23)) {
-          continue;
+      const spanSlots = maxSlot - minSlot;
+      if (spanSlots <= 12) {
+        const isNormalMorning = minSlot >= 15 && maxSlot <= 30;
+        const startSlot = isNormalMorning
+          ? Math.min(17, minSlot)
+          : Math.max(0, minSlot - 2);
+        const endSlot = isNormalMorning
+          ? Math.max(23, maxSlot)
+          : Math.min(47, Math.max(startSlot + 5, maxSlot + 2));
+
+        const buckets = new Map<number, { count: number; totalMins: number }>();
+        for (const e of entries) {
+          const { hour, minute } = getISTParts(new Date(e.timestamp));
+          const slotIdx = hour * 2 + (minute >= 30 ? 1 : 0);
+          const cur = buckets.get(slotIdx) || { count: 0, totalMins: 0 };
+          cur.count += 1;
+          cur.totalMins += e.minutesLate;
+          buckets.set(slotIdx, cur);
         }
-        const h24 = Math.floor(s / 2);
-        const min = s % 2 === 0 ? "00" : "30";
-        const period = h24 >= 12 ? "p" : "a";
-        const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-        const label = `${h12}:${min}${period}`;
-        points.push({
-          key: String(s),
-          label,
-          count: bucket?.count || 0,
-          avgMinutes: bucket ? Math.round(bucket.totalMins / bucket.count) : 0,
-        });
+
+        for (let s = startSlot; s <= endSlot; s++) {
+          const bucket = buckets.get(s);
+          const h24 = Math.floor(s / 2);
+          const min = s % 2 === 0 ? "00" : "30";
+          const period = h24 >= 12 ? "p" : "a";
+          const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+          points.push({
+            key: String(s),
+            label: `${h12}:${min}${period}`,
+            count: bucket?.count || 0,
+            avgMinutes: bucket ? Math.round(bucket.totalMins / bucket.count) : 0,
+          });
+        }
+      } else {
+        // Wide day spread -> proportional hourly timeline without giant empty leaps
+        const startHour = Math.floor(minSlot / 2);
+        const endHour = Math.floor(maxSlot / 2);
+        const hourBuckets = new Map<
+          number,
+          { count: number; totalMins: number }
+        >();
+        for (const e of entries) {
+          const { hour } = getISTParts(new Date(e.timestamp));
+          const cur = hourBuckets.get(hour) || { count: 0, totalMins: 0 };
+          cur.count += 1;
+          cur.totalMins += e.minutesLate;
+          hourBuckets.set(hour, cur);
+        }
+
+        for (let h = startHour; h <= endHour; h++) {
+          const bucket = hourBuckets.get(h);
+          const period = h >= 12 ? "p" : "a";
+          const h12 = h % 12 === 0 ? 12 : h % 12;
+          points.push({
+            key: `h-${h}`,
+            label: `${h12}:00${period}`,
+            count: bucket?.count || 0,
+            avgMinutes: bucket ? Math.round(bucket.totalMins / bucket.count) : 0,
+          });
+        }
       }
     } else if (entries.length > 0) {
       const days = range === "7d" ? 7 : 30;
@@ -429,9 +545,41 @@ export function DeanOverviewView({
     return { points, peakLabel, peakCount, severity, reasons };
   }, [entries, range]);
 
-  const maxTrendCount = Math.max(1, trendData.peakCount);
+  const chartGeometry = useMemo(() => {
+    const W = 600;
+    const H = 176;
+    const padL = 36;
+    const padR = 14;
+    const padT = 18;
+    const padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const bottomY = padT + plotH;
+
+    const values = trendData.points.map((p) =>
+      chartMetric === "count" ? p.count : p.avgMinutes
+    );
+    const maxVal = Math.max(1, ...values);
+    const n = trendData.points.length;
+
+    const coords = trendData.points.map((pt, i) => {
+      const val = chartMetric === "count" ? pt.count : pt.avgMinutes;
+      const x = n <= 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW;
+      const y = bottomY - (val / maxVal) * plotH;
+      return { pt, val, x, y };
+    });
+
+    const { linePath, areaPath } = buildSmoothAreaPaths(coords, bottomY);
+    const midVal = Math.round(maxVal / 2);
+
+    return { W, H, padL, padR, padT, padB, plotH, bottomY, maxVal, midVal, coords, linePath, areaPath };
+  }, [trendData.points, chartMetric]);
+
   const activePoint = activeTrendKey
     ? trendData.points.find((p) => p.key === activeTrendKey) || null
+    : null;
+  const activeCoord = activePoint
+    ? chartGeometry.coords.find((c) => c.pt.key === activePoint.key) || null
     : null;
 
   return (
@@ -630,14 +778,40 @@ export function DeanOverviewView({
                           ? ` · Avg ${formatLateDuration(activePoint.avgMinutes)}`
                           : ""
                       }`
+                    : chartMetric === "avgMinutes" && kpis.avgMinutesLate > 0
+                    ? `Average delay: ${formatLateDuration(kpis.avgMinutesLate)} across ${kpis.totalEntries} arrivals`
                     : trendData.peakCount > 0
                     ? `Peak window: ${trendData.peakLabel} (${trendData.peakCount} late arrivals)`
-                    : "Live arrival histogram"}
+                    : "Live arrival trend line"}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+              <div className="inline-flex rounded-md border border-[#E5E7EB] bg-[#FAFAFA] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setChartMetric("count")}
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    chartMetric === "count"
+                      ? "bg-[#09090B] text-white"
+                      : "text-[#3F3F46] hover:text-[#09090B]"
+                  }`}
+                >
+                  Arrivals
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMetric("avgMinutes")}
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    chartMetric === "avgMinutes"
+                      ? "bg-[#09090B] text-white"
+                      : "text-[#3F3F46] hover:text-[#09090B]"
+                  }`}
+                >
+                  Avg Delay
+                </button>
+              </div>
               <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-[#09090B]">
                 QR: {trendData.reasons.qr}
               </span>
@@ -655,82 +829,161 @@ export function DeanOverviewView({
           </div>
 
           {trendData.points.length === 0 ? (
-            <div className="mt-2 flex h-36 items-center justify-center rounded-lg border border-dashed border-[#E5E7EB] bg-[#FAFAFA] text-xs text-[#3F3F46]">
+            <div className="mt-2 flex h-44 items-center justify-center rounded-lg border border-dashed border-[#E5E7EB] bg-[#FAFAFA] text-xs text-[#3F3F46]">
               No arrival distribution recorded for these filters yet.
             </div>
           ) : (
-            <div className="mt-2 overflow-x-auto pb-1">
-              <div
-                className="flex h-36 items-stretch gap-1 sm:gap-1.5"
-                style={{
-                  minWidth:
-                    trendData.points.length > 16
-                      ? `${trendData.points.length * 24}px`
-                      : "100%",
-                }}
+            <div className="relative mt-2 w-full">
+              <svg
+                viewBox={`0 0 ${chartGeometry.W} ${chartGeometry.H}`}
+                className="h-44 w-full select-none overflow-visible"
+                role="img"
+                aria-label="Late arrivals trend line chart"
+                onMouseLeave={() => setActiveTrendKey(null)}
               >
-                {trendData.points.map((pt, i) => {
-                  const heightPct =
-                    pt.count === 0
-                      ? 4
-                      : Math.max(12, Math.round((pt.count / maxTrendCount) * 100));
+                <defs>
+                  <linearGradient id="deanAreaFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#09090B" stopOpacity="0.14" />
+                    <stop offset="100%" stopColor="#09090B" stopOpacity="0.01" />
+                  </linearGradient>
+                </defs>
+
+                {/* Horizontal Gridlines & Y-Axis Ticks */}
+                {[
+                  { y: chartGeometry.padT, label: chartMetric === "count" ? String(chartGeometry.maxVal) : `${chartGeometry.maxVal}m` },
+                  {
+                    y: chartGeometry.padT + chartGeometry.plotH / 2,
+                    label:
+                      chartMetric === "count"
+                        ? String(chartGeometry.midVal)
+                        : `${chartGeometry.midVal}m`,
+                  },
+                  { y: chartGeometry.bottomY, label: chartMetric === "count" ? "0" : "0m" },
+                ].map((tick, idx) => (
+                  <g key={idx}>
+                    <line
+                      x1={chartGeometry.padL}
+                      y1={tick.y}
+                      x2={chartGeometry.W - chartGeometry.padR}
+                      y2={tick.y}
+                      stroke={idx === 2 ? "#E5E7EB" : "#F1F5F9"}
+                      strokeDasharray={idx === 2 ? undefined : "3 3"}
+                      strokeWidth="1"
+                    />
+                    <text
+                      x={chartGeometry.padL - 8}
+                      y={tick.y + 3.5}
+                      textAnchor="end"
+                      className="fill-[#52525B] font-mono text-[10px]"
+                    >
+                      {tick.label}
+                    </text>
+                  </g>
+                ))}
+
+                {/* Smooth Gradient Fill & Curve */}
+                <path d={chartGeometry.areaPath} fill="url(#deanAreaFill)" />
+                <path
+                  d={chartGeometry.linePath}
+                  fill="none"
+                  stroke="#09090B"
+                  strokeWidth="2.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+
+                {/* Active Vertical Crosshair */}
+                {activeCoord && (
+                  <line
+                    x1={activeCoord.x}
+                    y1={chartGeometry.padT}
+                    x2={activeCoord.x}
+                    y2={chartGeometry.bottomY}
+                    stroke="#A1A1AA"
+                    strokeDasharray="2 2"
+                    strokeWidth="1"
+                  />
+                )}
+
+                {/* Data Point Markers */}
+                {chartGeometry.coords.map(({ pt, val, x, y }) => {
+                  const isActive = activeTrendKey === pt.key;
                   const isPeak =
-                    pt.count > 0 && pt.count === trendData.peakCount;
-                  const isSelected = activeTrendKey === pt.key;
-                  const totalPts = trendData.points.length;
-                  const step = totalPts <= 10 ? 1 : Math.ceil(totalPts / 5);
-                  const showTick =
-                    totalPts <= 10 ||
-                    i === 0 ||
-                    i === totalPts - 1 ||
-                    (i % step === 0 && totalPts - 1 - i >= 3);
+                    chartMetric === "count"
+                      ? pt.count > 0 && pt.count === trendData.peakCount
+                      : val > 0 && val === chartGeometry.maxVal;
+
+                  if (!isActive && !isPeak && val === 0 && trendData.points.length > 14) {
+                    return null;
+                  }
 
                   return (
-                    <button
-                      key={pt.key}
-                      type="button"
+                    <circle
+                      key={`dot-${pt.key}`}
+                      cx={x}
+                      cy={y}
+                      r={isActive ? 5 : isPeak ? 4 : 3}
+                      fill={isActive || isPeak ? "#09090B" : "#FFFFFF"}
+                      stroke="#09090B"
+                      strokeWidth={isActive ? 2.5 : 1.75}
+                    />
+                  );
+                })}
+
+                {/* X-Axis Labels */}
+                {chartGeometry.coords.map(({ pt, x }, i) => {
+                  const totalPts = chartGeometry.coords.length;
+                  const step = totalPts <= 8 ? 1 : Math.ceil(totalPts / 6);
+                  const showTick =
+                    totalPts <= 8 ||
+                    i === 0 ||
+                    i === totalPts - 1 ||
+                    (i % step === 0 && totalPts - 1 - i >= 2);
+                  if (!showTick) return null;
+
+                  return (
+                    <text
+                      key={`lbl-${pt.key}`}
+                      x={x}
+                      y={chartGeometry.H - 6}
+                      textAnchor="middle"
+                      className="fill-[#3F3F46] font-mono text-[10px]"
+                    >
+                      {pt.label}
+                    </text>
+                  );
+                })}
+
+                {/* Wide Hit Targets for Effortless Hover / Touch Scrubbing */}
+                {chartGeometry.coords.map(({ pt, x }, i) => {
+                  const prevX =
+                    i === 0
+                      ? chartGeometry.padL
+                      : (chartGeometry.coords[i - 1].x + x) / 2;
+                  const nextX =
+                    i === chartGeometry.coords.length - 1
+                      ? chartGeometry.W - chartGeometry.padR
+                      : (x + chartGeometry.coords[i + 1].x) / 2;
+                  return (
+                    <rect
+                      key={`hit-${pt.key}`}
+                      x={prevX}
+                      y={chartGeometry.padT - 8}
+                      width={Math.max(10, nextX - prevX)}
+                      height={chartGeometry.plotH + 16}
+                      fill="transparent"
+                      className="cursor-pointer"
+                      onMouseEnter={() => setActiveTrendKey(pt.key)}
+                      onFocus={() => setActiveTrendKey(pt.key)}
                       onClick={() =>
                         setActiveTrendKey((prev) =>
                           prev === pt.key ? null : pt.key
                         )
                       }
-                      onMouseEnter={() => setActiveTrendKey(pt.key)}
-                      onMouseLeave={() => setActiveTrendKey(null)}
-                      onFocus={() => setActiveTrendKey(pt.key)}
-                      aria-label={`${pt.label}: ${pt.count} entries`}
-                      className="group flex h-full flex-1 flex-col items-center focus:outline-none"
-                    >
-                      <div className="h-4 flex items-center justify-center">
-                        {pt.count > 0 &&
-                          (range !== "30d" || isPeak || isSelected) && (
-                            <span className="font-mono text-[10px] font-semibold text-[#09090B]">
-                              {pt.count}
-                            </span>
-                          )}
-                      </div>
-                      <div className="flex flex-1 w-full items-end border-b border-[#E5E7EB] px-0.5">
-                        <div
-                          className={`w-full rounded-t transition-all duration-200 ${
-                            pt.count === 0
-                              ? "bg-[#E5E7EB]"
-                              : isSelected || isPeak
-                              ? "bg-[#09090B]"
-                              : "bg-[#52525B] group-hover:bg-[#09090B]"
-                          }`}
-                          style={{ height: `${heightPct}%` }}
-                        />
-                      </div>
-                      <div className="h-5 flex items-center justify-center">
-                        {showTick && (
-                          <span className="whitespace-nowrap font-mono text-[10px] text-[#3F3F46]">
-                            {pt.label}
-                          </span>
-                        )}
-                      </div>
-                    </button>
+                    />
                   );
                 })}
-              </div>
+              </svg>
             </div>
           )}
 

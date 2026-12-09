@@ -31,6 +31,9 @@ export default function LoginPage() {
       }
     }
 
+    // Quietly wake DB compute while user enters credentials
+    fetch("/api/health", { cache: "no-store" }).catch(() => {});
+
     if (reason === "revoked") {
       setError("Your device session was revoked or expired. Please sign in again.");
       void purgeClientAuthCaches({ keepOfflineQueue: true });

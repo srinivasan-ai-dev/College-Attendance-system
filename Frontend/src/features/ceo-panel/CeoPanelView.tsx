@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Building2,
   Plus,
@@ -23,7 +23,12 @@ import {
   ShieldOff,
   X,
 } from "lucide-react";
-import { ApiFetchError, apiFetch } from "@/lib/apiClient";
+import {
+  ApiFetchError,
+  apiFetch,
+  readSwrCache,
+  writeSwrCache,
+} from "@/lib/apiClient";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 import { PasswordInput } from "@/features/shared/PasswordInput";
 
@@ -270,10 +275,17 @@ export function CeoPanelView({
           }),
         ]);
         if (!mountedRef.current || controller.signal.aborted) return;
-        setSummary(overviewData.summary);
-        setTenants(overviewData.tenants || []);
-        setAuditLogs(overviewData.auditLogs || []);
-        setCeoSessions(sessionsData.sessions || []);
+        const nextPayload: CeoInitialData = {
+          summary: overviewData.summary,
+          tenants: overviewData.tenants || [],
+          auditLogs: overviewData.auditLogs || [],
+          sessions: sessionsData.sessions || [],
+        };
+        setSummary(nextPayload.summary);
+        setTenants(nextPayload.tenants);
+        setAuditLogs(nextPayload.auditLogs);
+        setCeoSessions(nextPayload.sessions);
+        writeSwrCache("ceo:overview", nextPayload);
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
         if (err instanceof ApiFetchError && err.redirected) return;
@@ -292,13 +304,24 @@ export function CeoPanelView({
     [showBanner]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (skipInitialLoadRef.current) {
       skipInitialLoadRef.current = false;
+      if (initialData) writeSwrCache("ceo:overview", initialData);
       return;
     }
-    void loadOverview(false);
-  }, [loadOverview]);
+    const cached = readSwrCache<CeoInitialData>("ceo:overview");
+    if (cached) {
+      setSummary(cached.summary);
+      setTenants(cached.tenants || []);
+      setAuditLogs(cached.auditLogs || []);
+      setCeoSessions(cached.sessions || []);
+      setLoading(false);
+      void loadOverview(true);
+    } else {
+      void loadOverview(false);
+    }
+  }, [initialData, loadOverview]);
 
   useEffect(() => {
     const refresh = () => {
