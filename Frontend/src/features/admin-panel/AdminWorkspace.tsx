@@ -1,7 +1,8 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { AdminSettingsSnapshot } from "@/features/admin-panel/AdminPanelView";
 import { TopNav } from "@/features/shared/TopNav";
 
 export type AdminRoutePath = "/admin" | "/dean" | "/dashboard" | "/scan";
@@ -71,6 +72,23 @@ export function AdminWorkspace({
 }: AdminWorkspaceProps) {
   const [activeRoute, setActiveRoute] = useState<AdminRoutePath>(initialRoute);
   const [hasSwitched, setHasSwitched] = useState(false);
+  const [collegeNameState, setCollegeNameState] = useState(collegeName);
+  const [cutoffTimeState, setCutoffTimeState] = useState(cutoffTime);
+  const [deptMapState, setDeptMapState] =
+    useState<Record<string, string>>(deptMap);
+
+  const liveDepartments = useMemo(() => {
+    const derived = Array.from(new Set(Object.values(deptMapState))).sort();
+    return derived.length > 0 ? derived : departments;
+  }, [deptMapState, departments]);
+
+  const liveDefaultDepartment = liveDepartments[0] || defaultDepartment;
+
+  const handleSettingsChange = useCallback((next: AdminSettingsSnapshot) => {
+    setCollegeNameState(next.collegeName);
+    setCutoffTimeState(next.cutoffTime);
+    setDeptMapState(next.deptMap);
+  }, []);
 
   const handleSelectRoute = useCallback(
     (href: string) => {
@@ -125,24 +143,25 @@ export function AdminWorkspace({
       <TopNav
         username={username}
         role="SUPER_ADMIN"
-        collegeName={collegeName}
+        collegeName={collegeNameState}
         activeRoute={activeRoute}
         onSelectAdminRoute={handleSelectRoute}
       />
 
       {activeRoute === "/admin" && (
         <AdminPanelView
-          initialCollegeName={collegeName}
-          initialCutoffTime={cutoffTime}
-          initialDeptMap={deptMap}
+          initialCollegeName={collegeNameState}
+          initialCutoffTime={cutoffTimeState}
+          initialDeptMap={deptMapState}
           currentUsername={username}
           expectServerStream={useInitialStream}
+          onSettingsChange={handleSettingsChange}
         />
       )}
 
       {activeRoute === "/dean" && (
         <DeanOverviewView
-          departments={departments}
+          departments={liveDepartments}
           role="SUPER_ADMIN"
           expectServerStream={useInitialStream}
         />
@@ -150,8 +169,8 @@ export function AdminWorkspace({
 
       {activeRoute === "/dashboard" && (
         <StaffDashboardView
-          initialDepartment={defaultDepartment}
-          departments={departments}
+          initialDepartment={liveDefaultDepartment}
+          departments={liveDepartments}
           canSwitchDepartment
           expectServerStream={useInitialStream}
         />
@@ -161,8 +180,8 @@ export function AdminWorkspace({
         <ScannerView
           cacheScope={cacheScope}
           username={username}
-          cutoffTime={cutoffTime}
-          deptMap={deptMap}
+          cutoffTime={cutoffTimeState}
+          deptMap={deptMapState}
           initialTodayKey={initialTodayKey}
           expectServerStream={useInitialStream}
         />

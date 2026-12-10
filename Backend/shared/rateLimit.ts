@@ -1,3 +1,5 @@
+import { prisma } from "../../Database/client";
+
 interface RateEntry {
   count: number;
   resetAt: number;
@@ -85,8 +87,26 @@ export async function checkFixedWindowLimit(
       }
       return { allowed: true, retryAfterSeconds: 0 };
     } catch {
-      // Fail-closed into local memoryStore below on Redis error/timeout
+      // Fall through to Postgres shared bucket below
     }
+  }
+
+  try {
+    const now = Date.now();
+    const row = await prisma.rateLimitBucket.findUnique({
+      where: { bucketKey },
+    });
+    if (row && row.resetAt.getTime() > now && row.count >= maxAttempts) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(
+          1,
+          Math.ceil((row.resetAt.getTime() - now) / 1000)
+        ),
+      };
+    }
+  } catch {
+    // Fall through to emergency memoryStore check below
   }
 
   const now = Date.now();
@@ -124,8 +144,34 @@ export async function recordRateHit(
       }
       return newCount;
     } catch {
-      // Fall through to memoryStore
+      // Fall through to Postgres shared bucket
     }
+  }
+
+  try {
+    const resetAt = new Date(Date.now() + windowSeconds * 1000);
+    const rows = await prisma.$queryRaw<Array<{ count: number }>>`
+      INSERT INTO "RateLimitBucket" ("bucketKey", "count", "resetAt")
+      VALUES (${bucketKey}, 1, ${resetAt})
+      ON CONFLICT ("bucketKey") DO UPDATE
+      SET "count" = CASE
+            WHEN "RateLimitBucket"."resetAt" <= NOW() THEN 1
+            ELSE "RateLimitBucket"."count" + 1
+          END,
+          "resetAt" = CASE
+            WHEN "RateLimitBucket"."resetAt" <= NOW() THEN EXCLUDED."resetAt"
+            ELSE "RateLimitBucket"."resetAt"
+          END
+      RETURNING "count"
+    `;
+    if (Math.random() < 0.05) {
+      void prisma.rateLimitBucket
+        .deleteMany({ where: { resetAt: { lte: new Date() } } })
+        .catch(() => {});
+    }
+    return Number(rows[0]?.count ?? 1);
+  } catch {
+    // Fall through to memoryStore below
   }
 
   const now = Date.now();
@@ -150,6 +196,9 @@ export async function clearRateLimit(bucketKey: string): Promise<void> {
       // Ignore
     }
   }
+  await prisma.rateLimitBucket
+    .deleteMany({ where: { bucketKey } })
+    .catch(() => {});
   memoryStore.delete(bucketKey);
 }
 

@@ -1641,11 +1641,12 @@ export const adminService = {
 
   async getOverview(tenantId: string, currentSessionId?: string) {
     assertTenantId(tenantId);
-    const [users, sessions, logs, batches] = await Promise.all([
+    const [users, sessions, logs, batches, config] = await Promise.all([
       adminService.listUsers(tenantId),
       adminService.listActiveSessions(tenantId, currentSessionId),
       adminService.listAuditLogs(tenantId, 50),
       adminService.getBatchSummaries(tenantId),
+      getTenantConfigCached(tenantId, { bypassCache: true }),
     ]);
 
     return {
@@ -1662,6 +1663,13 @@ export const adminService = {
       activeStudentCount: batches.activeStudentCount,
       activeBatches: batches.activeBatches,
       graduatedBatches: batches.graduatedBatches,
+      settings: config
+        ? {
+            collegeName: config.collegeName,
+            cutoffTime: config.cutoffTime,
+            deptMap: config.deptMap,
+          }
+        : undefined,
     };
   },
 };

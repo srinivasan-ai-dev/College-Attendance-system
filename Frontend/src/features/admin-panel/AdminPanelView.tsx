@@ -101,6 +101,12 @@ type DbTableName =
   | "Tenant"
   | "AuditLog";
 
+export interface AdminSettingsSnapshot {
+  collegeName: string;
+  cutoffTime: string;
+  deptMap: Record<string, string>;
+}
+
 export interface AdminOverviewData {
   users: UserRow[];
   sessions: ActiveSessionRow[];
@@ -108,6 +114,7 @@ export interface AdminOverviewData {
   activeStudentCount: number;
   activeBatches: BatchCount[];
   graduatedBatches: BatchCount[];
+  settings?: AdminSettingsSnapshot;
 }
 
 export interface AdminPanelViewProps {
@@ -117,6 +124,7 @@ export interface AdminPanelViewProps {
   currentUsername: string;
   initialOverview?: AdminOverviewData;
   expectServerStream?: boolean;
+  onSettingsChange?: (settings: AdminSettingsSnapshot) => void;
 }
 
 type AdminTab = "students" | "users" | "sessions" | "database" | "settings";
@@ -159,6 +167,7 @@ export function AdminPanelView({
   currentUsername,
   initialOverview,
   expectServerStream = false,
+  onSettingsChange,
 }: AdminPanelViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>("students");
   const [banner, setBanner] = useState<{
@@ -249,6 +258,9 @@ export function AdminPanelView({
   const portalBootstrap = usePortalBootstrap();
   const portalBootstrapRef = useRef(portalBootstrap);
   portalBootstrapRef.current = portalBootstrap;
+  const onSettingsChangeRef = useRef(onSettingsChange);
+  onSettingsChangeRef.current = onSettingsChange;
+  const settingsDirtyRef = useRef(false);
   const streamConsumedRef = useRef(false);
   const skipInitialLoadRef = useRef(Boolean(initialOverview));
 
@@ -293,6 +305,37 @@ export function AdminPanelView({
     }, 4500);
   }, []);
 
+  const applyOverview = useCallback((data: AdminOverviewData, writeCache = true) => {
+    if (!mountedRef.current) return;
+    setUsers(data.users || []);
+    setSessions(data.sessions || []);
+    setAuditLogs(data.logs || []);
+    setActiveBatches(data.activeBatches || []);
+    setGraduatedBatches(data.graduatedBatches || []);
+    if (typeof data.activeStudentCount === "number") {
+      setStudentCount(data.activeStudentCount);
+    }
+    if (data.settings) {
+      onSettingsChangeRef.current?.(data.settings);
+      if (!settingsDirtyRef.current) {
+        setCollegeName(data.settings.collegeName);
+        setCutoffTime(data.settings.cutoffTime);
+        setDeptRows(
+          Object.entries(data.settings.deptMap || DEFAULT_DEPT_MAP).map(
+            ([code, name]) => ({
+              uid: nextDeptUid(),
+              code,
+              name,
+            })
+          )
+        );
+      }
+    }
+    if (writeCache) {
+      writeSwrCache("admin:overview", data);
+    }
+  }, []);
+
   const loadPanelData = useCallback(
     async (silent = false) => {
       panelAbortRef.current?.abort();
@@ -307,15 +350,7 @@ export function AdminPanelView({
         });
 
         if (!mountedRef.current || controller.signal.aborted) return;
-        setUsers(data.users || []);
-        setSessions(data.sessions || []);
-        setAuditLogs(data.logs || []);
-        setActiveBatches(data.activeBatches || []);
-        setGraduatedBatches(data.graduatedBatches || []);
-        if (typeof data.activeStudentCount === "number") {
-          setStudentCount(data.activeStudentCount);
-        }
-        writeSwrCache("admin:overview", data);
+        applyOverview(data, true);
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
         if (err instanceof ApiFetchError && err.redirected) return;
@@ -331,21 +366,8 @@ export function AdminPanelView({
         }
       }
     },
-    [showBanner]
+    [applyOverview, showBanner]
   );
-
-  const applyOverview = useCallback((data: AdminOverviewData) => {
-    if (!mountedRef.current) return;
-    setUsers(data.users || []);
-    setSessions(data.sessions || []);
-    setAuditLogs(data.logs || []);
-    setActiveBatches(data.activeBatches || []);
-    setGraduatedBatches(data.graduatedBatches || []);
-    if (typeof data.activeStudentCount === "number") {
-      setStudentCount(data.activeStudentCount);
-    }
-    writeSwrCache("admin:overview", data);
-  }, []);
 
   useLayoutEffect(() => {
     if (skipInitialLoadRef.current) {
@@ -355,20 +377,13 @@ export function AdminPanelView({
     }
     const cached = readSwrCache<AdminOverviewData>("admin:overview");
     if (cached) {
-      setUsers(cached.users || []);
-      setSessions(cached.sessions || []);
-      setAuditLogs(cached.logs || []);
-      setActiveBatches(cached.activeBatches || []);
-      setGraduatedBatches(cached.graduatedBatches || []);
-      if (typeof cached.activeStudentCount === "number") {
-        setStudentCount(cached.activeStudentCount);
-      }
+      applyOverview(cached, false);
     }
 
     const streamed = portalBootstrapRef.current?.adminOverview;
     if (streamed && !streamConsumedRef.current) {
       streamConsumedRef.current = true;
-      applyOverview(streamed);
+      applyOverview(streamed, true);
       setPanelRefreshing(false);
       return;
     }
@@ -987,6 +1002,7 @@ export function AdminPanelView({
       showBanner("error", `Department code ${code} already exists.`);
       return;
     }
+    settingsDirtyRef.current = true;
     setDeptRows((prev) => [...prev, { uid: nextDeptUid(), code, name }]);
     setNewCodeInput("");
     setNewDeptNameInput("");
@@ -1036,6 +1052,12 @@ export function AdminPanelView({
               deptMapJson: mapToSave,
             }),
             timeoutMs: 12000,
+          });
+          settingsDirtyRef.current = false;
+          onSettingsChangeRef.current?.({
+            collegeName: cleanName,
+            cutoffTime: cleanCutoff,
+            deptMap: mapToSave,
           });
           showBanner("success", "College settings & department codes saved.");
           await loadPanelData(true);
@@ -2048,7 +2070,10 @@ export function AdminPanelView({
                     type="text"
                     required
                     value={collegeName}
-                    onChange={(e) => setCollegeName(e.target.value)}
+                    onChange={(e) => {
+                      settingsDirtyRef.current = true;
+                      setCollegeName(e.target.value);
+                    }}
                     className="bw-input h-10 w-full px-3 text-xs"
                   />
                 </div>
@@ -2061,7 +2086,10 @@ export function AdminPanelView({
                     type="time"
                     required
                     value={cutoffTime}
-                    onChange={(e) => setCutoffTime(e.target.value)}
+                    onChange={(e) => {
+                      settingsDirtyRef.current = true;
+                      setCutoffTime(e.target.value);
+                    }}
                     className="bw-input h-10 w-full px-3 font-mono text-xs"
                   />
                 </div>
@@ -2088,37 +2116,40 @@ export function AdminPanelView({
                         type="text"
                         maxLength={3}
                         value={row.code}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          settingsDirtyRef.current = true;
                           setDeptRows((prev) =>
                             prev.map((r, i) =>
                               i === idx ? { ...r, code: e.target.value } : r
                             )
-                          )
-                        }
+                          );
+                        }}
                         className="bw-input col-span-4 h-8 px-2.5 font-mono text-xs"
                       />
                       <input
                         type="text"
                         value={row.name}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          settingsDirtyRef.current = true;
                           setDeptRows((prev) =>
                             prev.map((r, i) =>
                               i === idx
                                 ? { ...r, name: e.target.value.toUpperCase() }
                                 : r
                             )
-                          )
-                        }
+                          );
+                        }}
                         className="bw-input col-span-6 h-8 px-2.5 text-xs uppercase"
                       />
                       <div className="col-span-2 flex justify-end">
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            settingsDirtyRef.current = true;
                             setDeptRows((prev) =>
                               prev.filter((_, i) => i !== idx)
-                            )
-                          }
+                            );
+                          }}
                           className="rounded p-1 text-[#3F3F46] hover:text-red-600"
                         >
                           <Trash2 className="h-3.5 w-3.5" />

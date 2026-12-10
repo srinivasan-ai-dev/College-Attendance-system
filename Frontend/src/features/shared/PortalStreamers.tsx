@@ -81,6 +81,7 @@ export async function AdminOverviewStreamer({
       activeStudentCount: raw.activeStudentCount,
       activeBatches: raw.activeBatches,
       graduatedBatches: raw.graduatedBatches,
+      settings: raw.settings,
     };
     return <PortalDataBridge adminOverview={overview} />;
   } catch (err) {

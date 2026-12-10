@@ -137,7 +137,7 @@ export async function getTenantConfigCached(
         try {
           const parsed = JSON.parse(raw) as CachedTenantConfig;
           pruneCache(tenantConfigCache, now);
-          tenantConfigCache.set(tenantId, { data: parsed, expiresAt: now + 30_000 });
+          tenantConfigCache.set(tenantId, { data: parsed, expiresAt: now + 10_000 });
           return parsed;
         } catch {
           // Fallback to DB
@@ -169,7 +169,7 @@ export async function getTenantConfigCached(
   };
 
   pruneCache(tenantConfigCache, now);
-  tenantConfigCache.set(tenantId, { data, expiresAt: now + 30_000 });
+  tenantConfigCache.set(tenantId, { data, expiresAt: now + 10_000 });
   if (
     process.env.UPSTASH_REDIS_REST_URL &&
     process.env.UPSTASH_REDIS_REST_TOKEN
@@ -179,7 +179,7 @@ export async function getTenantConfigCached(
       `cache:tenant:${tenantId}`,
       JSON.stringify(data),
       "EX",
-      30,
+      10,
     ]).catch(() => {});
   }
   return data;
@@ -209,11 +209,12 @@ export function isTenantActive(config: CachedTenantConfig | null): boolean {
 
 /**
  * Verifies a server-side session ID.
- * Uses a 20s local cache + parallel Upstash revocation marker when configured,
- * and updates lastSeenAt non-blockingly every 5 minutes.
+ * Uses a 5s local read cache + Upstash revocation marker when configured,
+ * or queries Postgres directly when bypassCache is true (writes/admin/SSR).
  */
 export async function isSessionActiveCached(
-  sessionId?: string | null
+  sessionId?: string | null,
+  options?: { bypassCache?: boolean }
 ): Promise<boolean> {
   if (!sessionId) return false;
 
@@ -227,7 +228,7 @@ export async function isSessionActiveCached(
       ? upstashCacheCmd(["GET", `revoked:session:${sessionId}`])
       : Promise.resolve(null);
 
-  const cached = sessionStatusCache.get(sessionId);
+  const cached = !options?.bypassCache ? sessionStatusCache.get(sessionId) : undefined;
   if (cached && cached.expiresAt > now) {
     const revokedMarker = await checkRevokedMarker();
     if (revokedMarker === "1") {
@@ -266,7 +267,7 @@ export async function isSessionActiveCached(
   pruneCache(sessionStatusCache, now);
   sessionStatusCache.set(sessionId, {
     active,
-    expiresAt: now + 20_000,
+    expiresAt: now + 5_000,
     lastTouchAt: row?.lastSeenAt.getTime() || now,
   });
 
@@ -283,12 +284,13 @@ export async function isSessionActiveCached(
 }
 
 /**
- * Validates session + fetches tenant config in a SINGLE SQL query when either
- * local cache entry misses, eliminating two sequential DB roundtrips on cold start.
+ * Validates session + fetches tenant config in a SINGLE SQL query when cache
+ * misses or bypassCache is requested.
  */
 export async function getSessionAndTenantCached(
   sessionId?: string | null,
-  tenantId?: string | null
+  tenantId?: string | null,
+  options?: { bypassCache?: boolean }
 ): Promise<{ sessionValid: boolean; config: CachedTenantConfig | null }> {
   if (!sessionId || !tenantId) {
     return { sessionValid: false, config: null };
@@ -304,8 +306,8 @@ export async function getSessionAndTenantCached(
       ? upstashCacheCmd(["GET", `revoked:session:${sessionId}`])
       : Promise.resolve(null);
 
-  const cachedSession = sessionStatusCache.get(sessionId);
-  const cachedTenant = tenantConfigCache.get(tenantId);
+  const cachedSession = !options?.bypassCache ? sessionStatusCache.get(sessionId) : undefined;
+  const cachedTenant = !options?.bypassCache ? tenantConfigCache.get(tenantId) : undefined;
 
   if (
     cachedSession &&
@@ -372,7 +374,7 @@ export async function getSessionAndTenantCached(
   pruneCache(sessionStatusCache, now);
   sessionStatusCache.set(sessionId, {
     active,
-    expiresAt: now + 20_000,
+    expiresAt: now + 5_000,
     lastTouchAt: row?.lastSeenAt.getTime() || now,
   });
 
@@ -404,9 +406,9 @@ export async function getSessionAndTenantCached(
       expiresAt: t.expiresAt ? t.expiresAt.toISOString() : null,
     };
     pruneCache(tenantConfigCache, now);
-    tenantConfigCache.set(tenantId, { data: config, expiresAt: now + 30_000 });
+    tenantConfigCache.set(tenantId, { data: config, expiresAt: now + 10_000 });
   } else if (active) {
-    config = await getTenantConfigCached(tenantId);
+    config = await getTenantConfigCached(tenantId, options);
   }
 
   return { sessionValid: active, config };

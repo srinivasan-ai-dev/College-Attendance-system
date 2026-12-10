@@ -108,6 +108,7 @@ export default function LoginPage() {
         // Ignore storage errors
       }
 
+      await purgeClientAuthCaches({ keepOfflineQueue: true });
       window.location.assign(data.redirectTo || "/");
     } catch {
       setError("Network error. Please check your connection.");

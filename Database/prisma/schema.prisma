@@ -163,3 +163,11 @@ model AuditLog {
   @@index([createdAt])
   @@index([actorUsername])
 }
+
+model RateLimitBucket {
+  bucketKey String   @id
+  count     Int      @default(1)
+  resetAt   DateTime @db.Timestamptz
+
+  @@index([resetAt])
+}

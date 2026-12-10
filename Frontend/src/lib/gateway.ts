@@ -122,8 +122,15 @@ export async function requireApiAuth(
     };
   }
 
+  const bypassCache =
+    request.method !== "GET" ||
+    request.nextUrl.pathname.startsWith("/api/admin/") ||
+    request.nextUrl.pathname.startsWith("/api/ceo/");
+
   if (user.role === "CEO") {
-    const sessionValid = await isSessionActiveCached(user.sessionId);
+    const sessionValid = await isSessionActiveCached(user.sessionId, {
+      bypassCache,
+    });
     if (!sessionValid) {
       return {
         error: NextResponse.json(
@@ -146,7 +153,8 @@ export async function requireApiAuth(
 
   const { sessionValid, config } = await getSessionAndTenantCached(
     user.sessionId,
-    user.tenantId
+    user.tenantId,
+    { bypassCache }
   );
 
   if (!sessionValid) {
@@ -187,7 +195,8 @@ export async function requirePageSession(
 
   const { sessionValid, config } = await getSessionAndTenantCached(
     user.sessionId,
-    user.tenantId
+    user.tenantId,
+    { bypassCache: true }
   );
   if (!sessionValid) {
     redirect("/login?reason=revoked");
@@ -213,7 +222,9 @@ export async function requireCeoSession(): Promise<{ user: AuthUser }> {
     redirect("/login");
   }
 
-  const sessionValid = await isSessionActiveCached(user.sessionId);
+  const sessionValid = await isSessionActiveCached(user.sessionId, {
+    bypassCache: true,
+  });
   if (!sessionValid) {
     redirect("/login?reason=revoked");
   }
