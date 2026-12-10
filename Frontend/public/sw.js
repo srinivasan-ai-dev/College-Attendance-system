@@ -1,5 +1,5 @@
-const STATIC_CACHE = "gatepass-static-v4";
-const SCANNER_SHELL_CACHE = "gatepass-scanner-v4";
+const STATIC_CACHE = "gatepass-static-v5";
+const SCANNER_SHELL_CACHE = "gatepass-scanner-v5";
 
 const PUBLIC_ASSETS = [
   "/manifest.json",

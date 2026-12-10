@@ -2,7 +2,7 @@
 
 import { del, keys } from "idb-keyval";
 
-const SCANNER_SW_CACHE = "gatepass-scanner-v4";
+const SCANNER_SW_CACHE = "gatepass-scanner-v5";
 const SWR_PREFIX = "gatepass_swr_";
 let authRedirectStarted = false;
 

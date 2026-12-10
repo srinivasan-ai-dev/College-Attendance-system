@@ -31,6 +31,7 @@ import {
 } from "@/lib/apiClient";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 import { PasswordInput } from "@/features/shared/PasswordInput";
+import { usePortalBootstrap } from "@/features/shared/PortalBootstrap";
 
 interface TenantRow {
   id: string;
@@ -131,9 +132,11 @@ export interface CeoInitialData {
 export function CeoPanelView({
   currentUsername,
   initialData,
+  expectServerStream = false,
 }: {
   currentUsername: string;
   initialData?: CeoInitialData;
+  expectServerStream?: boolean;
 }) {
   const [summary, setSummary] = useState<PlatformSummary>(
     initialData?.summary || {
@@ -213,6 +216,10 @@ export function CeoPanelView({
   const mountedRef = useRef(true);
   const bannerTimerRef = useRef<number | null>(null);
   const overviewAbortRef = useRef<AbortController | null>(null);
+  const portalBootstrap = usePortalBootstrap();
+  const portalBootstrapRef = useRef(portalBootstrap);
+  portalBootstrapRef.current = portalBootstrap;
+  const streamConsumedRef = useRef(false);
   const skipInitialLoadRef = useRef(Boolean(initialData));
 
   useEffect(() => {
@@ -304,6 +311,16 @@ export function CeoPanelView({
     [showBanner]
   );
 
+  const applyCeoData = useCallback((nextPayload: CeoInitialData) => {
+    if (!mountedRef.current) return;
+    setSummary(nextPayload.summary);
+    setTenants(nextPayload.tenants || []);
+    setAuditLogs(nextPayload.auditLogs || []);
+    setCeoSessions(nextPayload.sessions || []);
+    setLoading(false);
+    writeSwrCache("ceo:overview", nextPayload);
+  }, []);
+
   useLayoutEffect(() => {
     if (skipInitialLoadRef.current) {
       skipInitialLoadRef.current = false;
@@ -317,11 +334,48 @@ export function CeoPanelView({
       setAuditLogs(cached.auditLogs || []);
       setCeoSessions(cached.sessions || []);
       setLoading(false);
-      void loadOverview(true);
-    } else {
-      void loadOverview(false);
     }
-  }, [initialData, loadOverview]);
+
+    const streamed = portalBootstrapRef.current?.ceoData;
+    if (streamed && !streamConsumedRef.current) {
+      streamConsumedRef.current = true;
+      applyCeoData(streamed);
+      return;
+    }
+
+    if (
+      expectServerStream &&
+      !streamConsumedRef.current &&
+      !portalBootstrapRef.current?.failed.ceoData
+    ) {
+      return;
+    }
+
+    void loadOverview(Boolean(cached));
+  }, [applyCeoData, expectServerStream, initialData, loadOverview]);
+
+  useEffect(() => {
+    const streamed = portalBootstrap?.ceoData;
+    if (!streamed || streamConsumedRef.current) return;
+    streamConsumedRef.current = true;
+    applyCeoData(streamed);
+  }, [applyCeoData, portalBootstrap?.ceoData]);
+
+  useEffect(() => {
+    if (!expectServerStream || streamConsumedRef.current) return;
+    if (portalBootstrap?.failed.ceoData) {
+      streamConsumedRef.current = true;
+      void loadOverview(Boolean(readSwrCache("ceo:overview")));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (!streamConsumedRef.current) {
+        streamConsumedRef.current = true;
+        void loadOverview(Boolean(readSwrCache("ceo:overview")));
+      }
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [expectServerStream, loadOverview, portalBootstrap?.failed.ceoData]);
 
   useEffect(() => {
     const refresh = () => {

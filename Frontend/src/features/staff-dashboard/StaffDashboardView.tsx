@@ -15,6 +15,7 @@ import {
   writeSwrCache,
 } from "@/lib/apiClient";
 import { downloadCsv, excelText } from "@/lib/csvExport";
+import { usePortalBootstrap } from "@/features/shared/PortalBootstrap";
 
 export interface ReportEntry {
   id: string;
@@ -44,6 +45,7 @@ interface StaffDashboardViewProps {
   departments: string[];
   canSwitchDepartment: boolean;
   initialReport?: StaffInitialReport;
+  expectServerStream?: boolean;
 }
 
 type DateRange = "today" | "7d" | "30d";
@@ -54,6 +56,7 @@ export function StaffDashboardView({
   departments,
   canSwitchDepartment,
   initialReport,
+  expectServerStream = false,
 }: StaffDashboardViewProps) {
   const [selectedDept, setSelectedDept] = useState(initialDepartment);
   const [range, setRange] = useState<DateRange>("today");
@@ -75,7 +78,19 @@ export function StaffDashboardView({
 
   const mountedRef = useRef(true);
   const reportAbortRef = useRef<AbortController | null>(null);
+  const portalBootstrap = usePortalBootstrap();
+  const portalBootstrapRef = useRef(portalBootstrap);
+  portalBootstrapRef.current = portalBootstrap;
+  const streamConsumedRef = useRef(false);
   const skipInitialFetchRef = useRef(Boolean(initialReport));
+  const isDefaultFilters =
+    range === "today" &&
+    selectedDept === initialDepartment &&
+    year === "all" &&
+    search.trim() === "";
+  const isDefaultFiltersRef = useRef(isDefaultFilters);
+  isDefaultFiltersRef.current = isDefaultFilters;
+  const defaultSwrKey = `staff:${initialDepartment}:today:all:`;
   const prevSearchRef = useRef(search);
 
   useEffect(() => {
@@ -150,6 +165,19 @@ export function StaffDashboardView({
     [range, year, search, canSwitchDepartment, selectedDept]
   );
 
+  const applyReport = useCallback(
+    (nextReport: StaffInitialReport, swrKey: string) => {
+      if (!mountedRef.current) return;
+      setEntries(nextReport.entries);
+      setKpis(nextReport.kpis);
+      setTruncated(nextReport.truncated);
+      setErrorMsg(null);
+      setLoading(false);
+      writeSwrCache(swrKey, nextReport);
+    },
+    []
+  );
+
   useLayoutEffect(() => {
     if (skipInitialFetchRef.current) {
       skipInitialFetchRef.current = false;
@@ -173,6 +201,38 @@ export function StaffDashboardView({
       setKpis(cached.kpis);
       setTruncated(cached.truncated);
       setLoading(false);
+    }
+
+    if (!isDefaultFilters) {
+      streamConsumedRef.current = true;
+      if (cached) {
+        void fetchReport(true);
+        return;
+      }
+      if (!searchChanged) {
+        void fetchReport(false);
+        return;
+      }
+      const timer = window.setTimeout(() => void fetchReport(false), 150);
+      return () => window.clearTimeout(timer);
+    }
+
+    const streamed = portalBootstrapRef.current?.staffReport;
+    if (streamed && !streamConsumedRef.current) {
+      streamConsumedRef.current = true;
+      applyReport(streamed, swrKey);
+      return;
+    }
+
+    if (
+      expectServerStream &&
+      !streamConsumedRef.current &&
+      !portalBootstrapRef.current?.failed.staffReport
+    ) {
+      return;
+    }
+
+    if (cached) {
       void fetchReport(true);
       return;
     }
@@ -184,7 +244,45 @@ export function StaffDashboardView({
 
     const timer = window.setTimeout(() => void fetchReport(false), 150);
     return () => window.clearTimeout(timer);
-  }, [fetchReport, initialReport, range, search, selectedDept, year]);
+  }, [
+    applyReport,
+    expectServerStream,
+    fetchReport,
+    initialReport,
+    isDefaultFilters,
+    range,
+    search,
+    selectedDept,
+    year,
+  ]);
+
+  useEffect(() => {
+    const streamed = portalBootstrap?.staffReport;
+    if (!streamed) return;
+    writeSwrCache(defaultSwrKey, streamed);
+    if (!streamConsumedRef.current && isDefaultFiltersRef.current) {
+      streamConsumedRef.current = true;
+      applyReport(streamed, defaultSwrKey);
+    }
+  }, [applyReport, defaultSwrKey, portalBootstrap?.staffReport]);
+
+  useEffect(() => {
+    if (!expectServerStream || streamConsumedRef.current) return;
+    if (portalBootstrap?.failed.staffReport) {
+      streamConsumedRef.current = true;
+      if (isDefaultFiltersRef.current) {
+        void fetchReport(Boolean(readSwrCache(defaultSwrKey)));
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (!streamConsumedRef.current && isDefaultFiltersRef.current) {
+        streamConsumedRef.current = true;
+        void fetchReport(Boolean(readSwrCache(defaultSwrKey)));
+      }
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [defaultSwrKey, expectServerStream, fetchReport, portalBootstrap?.failed.staffReport]);
 
   useEffect(() => {
     const refresh = () => {

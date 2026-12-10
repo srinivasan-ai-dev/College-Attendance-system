@@ -33,6 +33,7 @@ import {
   writeSwrCache,
 } from "@/lib/apiClient";
 import { downloadCsv, excelText } from "@/lib/csvExport";
+import { usePortalBootstrap } from "@/features/shared/PortalBootstrap";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
 import type { ReportEntry } from "@/features/staff-dashboard/StaffDashboardView";
 
@@ -51,6 +52,7 @@ interface DeanOverviewViewProps {
   departments: string[];
   role: "DEAN" | "SUPER_ADMIN";
   initialReport?: DeanInitialReport;
+  expectServerStream?: boolean;
 }
 
 type DateRange = "today" | "7d" | "30d";
@@ -99,6 +101,7 @@ export function DeanOverviewView({
   departments,
   role,
   initialReport,
+  expectServerStream = false,
 }: DeanOverviewViewProps) {
   const [range, setRange] = useState<DateRange>("today");
   const [department, setDepartment] = useState<string>("all");
@@ -144,7 +147,19 @@ export function DeanOverviewView({
   const mountedRef = useRef(true);
   const statusTimerRef = useRef<number | null>(null);
   const reportAbortRef = useRef<AbortController | null>(null);
+  const portalBootstrap = usePortalBootstrap();
+  const portalBootstrapRef = useRef(portalBootstrap);
+  portalBootstrapRef.current = portalBootstrap;
+  const streamConsumedRef = useRef(false);
   const skipInitialFetchRef = useRef(Boolean(initialReport));
+  const isDefaultFilters =
+    range === "today" &&
+    department === "all" &&
+    year === "all" &&
+    sortBy === "recent" &&
+    !unregisteredOnly;
+  const isDefaultFiltersRef = useRef(isDefaultFilters);
+  isDefaultFiltersRef.current = isDefaultFilters;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -239,6 +254,20 @@ export function DeanOverviewView({
     [range, department, year, sortBy, unregisteredOnly]
   );
 
+  const applyReport = useCallback(
+    (nextReport: DeanInitialReport, swrKey: string) => {
+      if (!mountedRef.current) return;
+      setEntries(nextReport.entries);
+      setDeptCounts(nextReport.deptCounts);
+      setKpis(nextReport.kpis);
+      setTruncated(nextReport.truncated);
+      setErrorMsg(null);
+      setLoading(false);
+      writeSwrCache(swrKey, nextReport);
+    },
+    []
+  );
+
   useLayoutEffect(() => {
     if (skipInitialFetchRef.current) {
       skipInitialFetchRef.current = false;
@@ -263,11 +292,70 @@ export function DeanOverviewView({
       setKpis(cached.kpis);
       setTruncated(cached.truncated);
       setLoading(false);
-      void fetchReport(true);
-    } else {
-      void fetchReport(false);
     }
-  }, [fetchReport, initialReport, range, department, year, sortBy, unregisteredOnly]);
+
+    if (!isDefaultFilters) {
+      streamConsumedRef.current = true;
+      void fetchReport(Boolean(cached));
+      return;
+    }
+
+    const streamed = portalBootstrapRef.current?.deanReport;
+    if (streamed && !streamConsumedRef.current) {
+      streamConsumedRef.current = true;
+      applyReport(streamed, swrKey);
+      return;
+    }
+
+    if (
+      expectServerStream &&
+      !streamConsumedRef.current &&
+      !portalBootstrapRef.current?.failed.deanReport
+    ) {
+      return;
+    }
+
+    void fetchReport(Boolean(cached));
+  }, [
+    applyReport,
+    expectServerStream,
+    fetchReport,
+    initialReport,
+    isDefaultFilters,
+    range,
+    department,
+    year,
+    sortBy,
+    unregisteredOnly,
+  ]);
+
+  useEffect(() => {
+    const streamed = portalBootstrap?.deanReport;
+    if (!streamed) return;
+    writeSwrCache("dean:today:all:all:recent:0", streamed);
+    if (!streamConsumedRef.current && isDefaultFiltersRef.current) {
+      streamConsumedRef.current = true;
+      applyReport(streamed, "dean:today:all:all:recent:0");
+    }
+  }, [applyReport, portalBootstrap?.deanReport]);
+
+  useEffect(() => {
+    if (!expectServerStream || streamConsumedRef.current) return;
+    if (portalBootstrap?.failed.deanReport) {
+      streamConsumedRef.current = true;
+      if (isDefaultFiltersRef.current) {
+        void fetchReport(Boolean(readSwrCache("dean:today:all:all:recent:0")));
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (!streamConsumedRef.current && isDefaultFiltersRef.current) {
+        streamConsumedRef.current = true;
+        void fetchReport(Boolean(readSwrCache("dean:today:all:all:recent:0")));
+      }
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [expectServerStream, fetchReport, portalBootstrap?.failed.deanReport]);
 
   useEffect(() => {
     const refresh = () => {

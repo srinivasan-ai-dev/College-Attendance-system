@@ -1,12 +1,37 @@
 import { PrismaClient } from "@prisma/client";
 
+function buildPoolerSafeUrl(): string | undefined {
+  const raw = process.env.DATABASE_URL;
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw);
+    if (u.hostname.includes("-pooler")) {
+      if (!u.searchParams.has("pgbouncer")) {
+        u.searchParams.set("pgbouncer", "true");
+      }
+      if (!u.searchParams.has("connect_timeout")) {
+        u.searchParams.set("connect_timeout", "15");
+      }
+      if (!u.searchParams.has("pool_timeout")) {
+        u.searchParams.set("pool_timeout", "15");
+      }
+    }
+    return u.toString();
+  } catch {
+    return raw;
+  }
+}
+
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
 
+const safeDbUrl = buildPoolerSafeUrl();
+
 export const prisma =
   globalForPrisma.prisma ??
   new PrismaClient({
+    ...(safeDbUrl ? { datasources: { db: { url: safeDbUrl } } } : {}),
     log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
   });
 

@@ -33,6 +33,7 @@ import {
 import { ApiFetchError, apiFetch } from "@/lib/apiClient";
 import { downloadCsv, excelText } from "@/lib/csvExport";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
+import { usePortalBootstrap } from "@/features/shared/PortalBootstrap";
 
 export interface CachedStudent {
   regNo: string;
@@ -77,6 +78,7 @@ interface ScannerViewProps {
   deptMap: Record<string, string>;
   initialTodayKey: string;
   initialEntries?: TodayEntry[];
+  expectServerStream?: boolean;
 }
 
 function notifyAttendanceSync() {
@@ -243,7 +245,12 @@ export function ScannerView({
   deptMap: initialDeptMap,
   initialTodayKey,
   initialEntries,
+  expectServerStream = false,
 }: ScannerViewProps) {
+  const portalBootstrap = usePortalBootstrap();
+  const portalBootstrapRef = useRef(portalBootstrap);
+  portalBootstrapRef.current = portalBootstrap;
+  const streamTodayConsumedRef = useRef(false);
   const idbStudentsKey = `gatepass_students_${cacheScope}_v3`;
   const idbQueueKey = `gatepass_offline_queue_${cacheScope}_v3`;
   const idbConfigKey = `gatepass_config_${cacheScope}_v3`;
@@ -475,8 +482,20 @@ export function ScannerView({
     if (!navigator.onLine) return;
 
     const epochBefore = entriesEpochRef.current;
+    const streamedToday = portalBootstrapRef.current?.todayEntries;
+    if (streamedToday && !streamTodayConsumedRef.current) {
+      streamTodayConsumedRef.current = true;
+    }
     const useInitialToday = skipInitialTodayFetchRef.current;
     skipInitialTodayFetchRef.current = false;
+    const skipTodayApiFetch = Boolean(
+      useInitialToday ||
+        streamedToday ||
+        (expectServerStream &&
+          !streamTodayConsumedRef.current &&
+          !portalBootstrapRef.current?.failed.todayEntries &&
+          activeKey === initialTodayKey)
+    );
 
     try {
       const [cacheData, todayData] = await Promise.all([
@@ -485,8 +504,12 @@ export function ScannerView({
           cutoffTime?: string;
           deptMap?: Record<string, string>;
         }>("/api/students/cache", { timeoutMs: 12000 }),
-        useInitialToday
-          ? Promise.resolve({ entries: initialEntries || [] })
+        skipTodayApiFetch
+          ? Promise.resolve<{ entries: TodayEntry[] | null }>({
+              entries:
+                streamedToday ||
+                (useInitialToday ? initialEntries || [] : null),
+            })
           : apiFetch<{ entries?: TodayEntry[] }>("/api/attendance?range=today", {
               timeoutMs: 8000,
             }),
@@ -504,23 +527,27 @@ export function ScannerView({
         deptMap: cacheData.deptMap || initialDeptMap,
       }).catch(() => {});
 
-      const latestQueue = await withQueueLock(async () => {
-        return (await get<QueuedEntry[]>(idbQueueKey)) || [];
-      }).catch(() => initialQueue);
-      const serverEntries = todayData.entries || [];
-      await set(idbTodayKey, { dateKey: activeKey, entries: serverEntries }).catch(
-        () => {}
-      );
+      if (todayData.entries !== null) {
+        const latestQueue = await withQueueLock(async () => {
+          return (await get<QueuedEntry[]>(idbQueueKey)) || [];
+        }).catch(() => initialQueue);
+        const serverEntries = todayData.entries || [];
+        await set(idbTodayKey, {
+          dateKey: activeKey,
+          entries: serverEntries,
+        }).catch(() => {});
 
-      if (mountedRef.current && entriesEpochRef.current === epochBefore) {
-        setEntries(
-          mergeEntriesWithQueue(serverEntries, latestQueue, activeKey, username)
-        );
+        if (mountedRef.current && entriesEpochRef.current === epochBefore) {
+          setEntries(
+            mergeEntriesWithQueue(serverEntries, latestQueue, activeKey, username)
+          );
+        }
       }
     } catch {
       // Offline fallback active
     }
   }, [
+    expectServerStream,
     idbConfigKey,
     idbQueueKey,
     idbStudentsKey,
@@ -528,9 +555,59 @@ export function ScannerView({
     initialCutoff,
     initialDeptMap,
     initialEntries,
+    initialTodayKey,
     username,
     withQueueLock,
   ]);
+
+  useEffect(() => {
+    const streamed = portalBootstrap?.todayEntries;
+    if (!streamed || streamTodayConsumedRef.current) return;
+    streamTodayConsumedRef.current = true;
+    const activeKey = getISTParts(new Date()).dateKey;
+    if (activeKey !== initialTodayKey) return;
+
+    void (async () => {
+      await set(idbTodayKey, { dateKey: activeKey, entries: streamed }).catch(
+        () => {}
+      );
+      const latestQueue = await withQueueLock(async () => {
+        return (await get<QueuedEntry[]>(idbQueueKey)) || [];
+      }).catch(() => [] as QueuedEntry[]);
+      if (!mountedRef.current) return;
+      if (entriesEpochRef.current === 0) {
+        setEntries(
+          mergeEntriesWithQueue(streamed, latestQueue, activeKey, username)
+        );
+      } else {
+        void refreshTodayEntries();
+      }
+    })();
+  }, [
+    idbQueueKey,
+    idbTodayKey,
+    initialTodayKey,
+    portalBootstrap?.todayEntries,
+    refreshTodayEntries,
+    username,
+    withQueueLock,
+  ]);
+
+  useEffect(() => {
+    if (!expectServerStream || streamTodayConsumedRef.current) return;
+    if (portalBootstrap?.failed.todayEntries) {
+      streamTodayConsumedRef.current = true;
+      void refreshTodayEntries();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (!streamTodayConsumedRef.current) {
+        streamTodayConsumedRef.current = true;
+        void refreshTodayEntries();
+      }
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [expectServerStream, portalBootstrap?.failed.todayEntries, refreshTodayEntries]);
 
   const flushOfflineQueue = useCallback(
     async (force = false) => {

@@ -1,7 +1,14 @@
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 import { requirePageSession } from "@/lib/gateway";
 import { Shell } from "@/features/shared/Shell";
 import { TopNav } from "@/features/shared/TopNav";
+import { AdminWorkspace } from "@/features/admin-panel/AdminWorkspace";
+import { PortalBootstrapProvider } from "@/features/shared/PortalBootstrap";
+import {
+  buildAdminWorkspaceProps,
+  StaffReportStreamer,
+} from "@/features/shared/PortalStreamers";
 import { StaffDashboardView } from "@/features/staff-dashboard/StaffDashboardView";
 
 export default async function DashboardPage() {
@@ -12,24 +19,41 @@ export default async function DashboardPage() {
     redirect("/login");
   }
 
+  const workspaceProps =
+    user.role === "SUPER_ADMIN"
+      ? buildAdminWorkspaceProps(user, config)
+      : null;
+
   const initialDepartment =
     user.role === "STAFF"
       ? user.department!
-      : departments[0] || "CSE";
+      : workspaceProps?.defaultDepartment || departments[0] || "CSE";
 
   return (
-    <Shell>
-      <TopNav
-        username={user.username}
-        role={user.role}
-        department={user.department}
-        collegeName={config.collegeName}
-      />
-      <StaffDashboardView
-        initialDepartment={initialDepartment}
-        departments={departments}
-        canSwitchDepartment={user.role === "SUPER_ADMIN"}
-      />
-    </Shell>
+    <PortalBootstrapProvider expectStaffReport>
+      <Suspense fallback={null}>
+        <StaffReportStreamer user={user} defaultDepartment={initialDepartment} />
+      </Suspense>
+      <Shell>
+        {workspaceProps ? (
+          <AdminWorkspace initialRoute="/dashboard" {...workspaceProps} />
+        ) : (
+          <>
+            <TopNav
+              username={user.username}
+              role={user.role}
+              department={user.department}
+              collegeName={config.collegeName}
+            />
+            <StaffDashboardView
+              initialDepartment={initialDepartment}
+              departments={departments}
+              canSwitchDepartment={false}
+              expectServerStream
+            />
+          </>
+        )}
+      </Shell>
+    </PortalBootstrapProvider>
   );
 }

@@ -40,6 +40,7 @@ import {
 } from "@/lib/apiClient";
 import { PasswordInput } from "@/features/shared/PasswordInput";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
+import { usePortalBootstrap } from "@/features/shared/PortalBootstrap";
 
 interface UserRow {
   id: string;
@@ -109,12 +110,13 @@ export interface AdminOverviewData {
   graduatedBatches: BatchCount[];
 }
 
-interface AdminPanelViewProps {
+export interface AdminPanelViewProps {
   initialCollegeName: string;
   initialCutoffTime: string;
   initialDeptMap: Record<string, string>;
   currentUsername: string;
   initialOverview?: AdminOverviewData;
+  expectServerStream?: boolean;
 }
 
 type AdminTab = "students" | "users" | "sessions" | "database" | "settings";
@@ -156,6 +158,7 @@ export function AdminPanelView({
   initialDeptMap,
   currentUsername,
   initialOverview,
+  expectServerStream = false,
 }: AdminPanelViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>("students");
   const [banner, setBanner] = useState<{
@@ -243,6 +246,10 @@ export function AdminPanelView({
   const bannerTimerRef = useRef<number | null>(null);
   const dbAbortRef = useRef<AbortController | null>(null);
   const panelAbortRef = useRef<AbortController | null>(null);
+  const portalBootstrap = usePortalBootstrap();
+  const portalBootstrapRef = useRef(portalBootstrap);
+  portalBootstrapRef.current = portalBootstrap;
+  const streamConsumedRef = useRef(false);
   const skipInitialLoadRef = useRef(Boolean(initialOverview));
 
   useEffect(() => {
@@ -327,6 +334,19 @@ export function AdminPanelView({
     [showBanner]
   );
 
+  const applyOverview = useCallback((data: AdminOverviewData) => {
+    if (!mountedRef.current) return;
+    setUsers(data.users || []);
+    setSessions(data.sessions || []);
+    setAuditLogs(data.logs || []);
+    setActiveBatches(data.activeBatches || []);
+    setGraduatedBatches(data.graduatedBatches || []);
+    if (typeof data.activeStudentCount === "number") {
+      setStudentCount(data.activeStudentCount);
+    }
+    writeSwrCache("admin:overview", data);
+  }, []);
+
   useLayoutEffect(() => {
     if (skipInitialLoadRef.current) {
       skipInitialLoadRef.current = false;
@@ -343,11 +363,51 @@ export function AdminPanelView({
       if (typeof cached.activeStudentCount === "number") {
         setStudentCount(cached.activeStudentCount);
       }
-      void loadPanelData(true);
-    } else {
-      void loadPanelData(false);
     }
-  }, [initialOverview, loadPanelData]);
+
+    const streamed = portalBootstrapRef.current?.adminOverview;
+    if (streamed && !streamConsumedRef.current) {
+      streamConsumedRef.current = true;
+      applyOverview(streamed);
+      setPanelRefreshing(false);
+      return;
+    }
+
+    if (
+      expectServerStream &&
+      !streamConsumedRef.current &&
+      !portalBootstrapRef.current?.failed.adminOverview
+    ) {
+      if (!cached) setPanelRefreshing(true);
+      return;
+    }
+
+    void loadPanelData(Boolean(cached));
+  }, [applyOverview, expectServerStream, initialOverview, loadPanelData]);
+
+  useEffect(() => {
+    const streamed = portalBootstrap?.adminOverview;
+    if (!streamed || streamConsumedRef.current) return;
+    streamConsumedRef.current = true;
+    applyOverview(streamed);
+    setPanelRefreshing(false);
+  }, [applyOverview, portalBootstrap?.adminOverview]);
+
+  useEffect(() => {
+    if (!expectServerStream || streamConsumedRef.current) return;
+    if (portalBootstrap?.failed.adminOverview) {
+      streamConsumedRef.current = true;
+      void loadPanelData(Boolean(readSwrCache("admin:overview")));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (!streamConsumedRef.current) {
+        streamConsumedRef.current = true;
+        void loadPanelData(Boolean(readSwrCache("admin:overview")));
+      }
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [expectServerStream, loadPanelData, portalBootstrap?.failed.adminOverview]);
 
   useEffect(() => {
     const refresh = () => {

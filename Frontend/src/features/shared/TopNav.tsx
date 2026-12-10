@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LogOut, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { UserRole } from "@backend/shared/authMiddleware";
 import { purgeClientAuthCaches } from "@/lib/apiClient";
 
@@ -12,6 +12,8 @@ interface TopNavProps {
   role: UserRole;
   department?: string | null;
   collegeName?: string;
+  activeRoute?: string;
+  onSelectAdminRoute?: (href: string) => void;
 }
 
 const ADMIN_LINKS = [
@@ -26,14 +28,12 @@ export function TopNav({
   role,
   department,
   collegeName = "GatePass AU",
+  activeRoute,
+  onSelectAdminRoute,
 }: TopNavProps) {
   const pathname = usePathname();
+  const currentRoute = activeRoute ?? pathname;
   const [loggingOut, setLoggingOut] = useState(false);
-  const [navPending, setNavPending] = useState<string | null>(null);
-
-  useEffect(() => {
-    setNavPending(null);
-  }, [pathname]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -74,23 +74,28 @@ export function TopNav({
 
           {role === "SUPER_ADMIN" && (
             <nav className="hidden md:flex items-center gap-1 ml-3 border-l border-[#E5E7EB] pl-3">
-              {ADMIN_LINKS.map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  prefetch={false}
-                  onClick={() => {
-                    if (item.href !== pathname) setNavPending(item.href);
-                  }}
-                  className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-all duration-150 ${
-                    pathname === item.href || navPending === item.href
-                      ? "bg-[#09090B] text-white"
-                      : "text-[#3F3F46] hover:text-[#09090B] hover:bg-[#FAFAFA]"
-                  }`}
-                >
-                  {item.label}
-                </Link>
-              ))}
+              {ADMIN_LINKS.map((item) => {
+                const isActive = currentRoute === item.href;
+                const cls = `whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-all duration-150 ${
+                  isActive
+                    ? "bg-[#09090B] text-white"
+                    : "text-[#3F3F46] hover:text-[#09090B] hover:bg-[#FAFAFA]"
+                }`;
+                return onSelectAdminRoute ? (
+                  <button
+                    key={item.href}
+                    type="button"
+                    onClick={() => onSelectAdminRoute(item.href)}
+                    className={cls}
+                  >
+                    {item.label}
+                  </button>
+                ) : (
+                  <Link key={item.href} href={item.href} className={cls}>
+                    {item.label}
+                  </Link>
+                );
+              })}
             </nav>
           )}
         </div>
@@ -119,29 +124,27 @@ export function TopNav({
 
       {role === "SUPER_ADMIN" && (
         <nav className="grid grid-cols-4 md:hidden gap-1 border-t border-[#E5E7EB] px-3 py-1.5 bg-[#FAFAFA]">
-          {ADMIN_LINKS.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              prefetch={false}
-              onClick={() => {
-                if (item.href !== pathname) setNavPending(item.href);
-              }}
-              className={`truncate text-center rounded-md py-1.5 text-xs font-medium transition-all duration-150 ${
-                pathname === item.href || navPending === item.href
-                  ? "bg-[#09090B] text-white"
-                  : "text-[#3F3F46]"
-              }`}
-            >
-              {item.label}
-            </Link>
-          ))}
+          {ADMIN_LINKS.map((item) => {
+            const isActive = currentRoute === item.href;
+            const cls = `truncate text-center rounded-md py-1.5 text-xs font-medium transition-all duration-150 ${
+              isActive ? "bg-[#09090B] text-white" : "text-[#3F3F46]"
+            }`;
+            return onSelectAdminRoute ? (
+              <button
+                key={item.href}
+                type="button"
+                onClick={() => onSelectAdminRoute(item.href)}
+                className={cls}
+              >
+                {item.label}
+              </button>
+            ) : (
+              <Link key={item.href} href={item.href} className={cls}>
+                {item.label}
+              </Link>
+            );
+          })}
         </nav>
-      )}
-      {navPending && (
-        <div className="h-0.5 w-full overflow-hidden bg-[#E5E7EB]">
-          <div className="h-full w-1/2 animate-pulse bg-[#09090B]" />
-        </div>
       )}
     </header>
   );
