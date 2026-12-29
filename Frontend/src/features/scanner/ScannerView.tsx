@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import {
   calculateMinutesLate,
+  calculateYearOfStudy,
   EntryReasonCode,
   extractRegNoFromQR,
   formatCutoffDisplay,
@@ -129,12 +130,31 @@ function getAudioContext(): AudioContext | null {
         .webkitAudioContext;
     if (!AudioCtx) return null;
     if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
-    if (sharedAudioCtx.state === "suspended") {
+    const state = sharedAudioCtx.state as string;
+    if (state !== "running" && state !== "closed") {
       sharedAudioCtx.resume().catch(() => {});
     }
     return sharedAudioCtx;
   } catch {
     return null;
+  }
+}
+
+function unlockAudioElement(): boolean {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return false;
+    if ((ctx.state as string) !== "running") {
+      ctx.resume().catch(() => {});
+      const buf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+    }
+    return (ctx.state as string) === "running";
+  } catch {
+    return false;
   }
 }
 
@@ -156,43 +176,51 @@ function playBeepAndBuzz(type: "success" | "duplicate" | "error") {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
-    const now = ctx.currentTime;
 
-    if (type === "success") {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "triangle";
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.setValueAtTime(880, now);
-      osc.frequency.setValueAtTime(1175, now + 0.08);
-      gain.gain.setValueAtTime(0.6, now);
-      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.22);
-      osc.start(now);
-      osc.stop(now + 0.22);
-    } else if (type === "duplicate") {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sawtooth";
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.setValueAtTime(440, now);
-      osc.frequency.setValueAtTime(330, now + 0.14);
-      gain.gain.setValueAtTime(0.55, now);
-      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.34);
-      osc.start(now);
-      osc.stop(now + 0.34);
+    const triggerTone = () => {
+      const now = ctx.currentTime;
+      if (type === "success") {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.frequency.setValueAtTime(880, now);
+        osc.frequency.setValueAtTime(1175, now + 0.08);
+        gain.gain.setValueAtTime(0.6, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.22);
+        osc.start(now);
+        osc.stop(now + 0.22);
+      } else if (type === "duplicate") {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sawtooth";
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.frequency.setValueAtTime(440, now);
+        osc.frequency.setValueAtTime(330, now + 0.14);
+        gain.gain.setValueAtTime(0.55, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.34);
+        osc.start(now);
+        osc.stop(now + 0.34);
+      } else {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sawtooth";
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.frequency.setValueAtTime(220, now);
+        gain.gain.setValueAtTime(0.6, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.32);
+        osc.start(now);
+        osc.stop(now + 0.32);
+      }
+    };
+
+    if ((ctx.state as string) !== "running") {
+      ctx.resume().then(triggerTone).catch(() => {});
     } else {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sawtooth";
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.frequency.setValueAtTime(220, now);
-      gain.gain.setValueAtTime(0.6, now);
-      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.32);
-      osc.start(now);
-      osc.stop(now + 0.32);
+      triggerTone();
     }
   } catch {
     // Ignore audio errors
@@ -274,9 +302,13 @@ export function ScannerView({
   const [cameras, setCameras] = useState<Array<{ id: string; label: string }>>(
     []
   );
+  const camerasRef = useRef<Array<{ id: string; label: string }>>([]);
+  camerasRef.current = cameras;
   const [activeCameraIdx, setActiveCameraIdx] = useState(0);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  const torchOnRef = useRef(false);
+  torchOnRef.current = torchOn;
   const [zoomRange, setZoomRange] = useState<{ min: number; max: number } | null>(
     null
   );
@@ -296,6 +328,7 @@ export function ScannerView({
   const entriesRef = useRef<TodayEntry[]>([]);
   entriesRef.current = entries;
   const entriesEpochRef = useRef(0);
+  const lastStudentsFetchRef = useRef(0);
   const todayDateKeyRef = useRef(todayDateKey);
   todayDateKeyRef.current = todayDateKey;
 
@@ -307,6 +340,7 @@ export function ScannerView({
 
   const toastTimerRef = useRef<number | null>(null);
   const inspectTimerRef = useRef<number | null>(null);
+  const nativeDetectorLoopRef = useRef<number | null>(null);
   const cameraStartSeqRef = useRef(0);
   const lastScanRef = useRef<{ value: string; time: number }>({
     value: "",
@@ -342,15 +376,21 @@ export function ScannerView({
       window.clearTimeout(inspectTimerRef.current);
       inspectTimerRef.current = null;
     }
+    if (nativeDetectorLoopRef.current !== null) {
+      window.clearInterval(nativeDetectorLoopRef.current);
+      nativeDetectorLoopRef.current = null;
+    }
 
-    const track = getActiveVideoTrack();
-    if (track) {
-      try {
-        await track.applyConstraints({
-          advanced: [{ torch: false } as MediaTrackConstraintSet],
-        });
-      } catch {
-        // Ignore torch off errors
+    if (torchOnRef.current) {
+      const track = getActiveVideoTrack();
+      if (track) {
+        try {
+          await track.applyConstraints({
+            advanced: [{ torch: false } as MediaTrackConstraintSet],
+          });
+        } catch {
+          // Ignore torch off errors
+        }
       }
     }
 
@@ -396,17 +436,14 @@ export function ScannerView({
     []
   );
 
-  const handleDateRollover = useCallback(
-    async (nextDateKey: string) => {
-      entriesEpochRef.current += 1;
-      setTodayDateKey(nextDateKey);
-      const queue = await withQueueLock(async () => {
-        return (await get<QueuedEntry[]>(idbQueueKey)) || [];
-      }).catch(() => [] as QueuedEntry[]);
-      if (!mountedRef.current) return;
-      setEntries(mergeEntriesWithQueue([], queue, nextDateKey, username));
+  const persistSyncedEntriesCache = useCallback(
+    (list: TodayEntry[], dateKey: string) => {
+      const serverOnly = list.filter(
+        (e) => e.dateKey === dateKey && !e.id.startsWith("offline-")
+      );
+      void set(idbTodayKey, { dateKey, entries: serverOnly }).catch(() => {});
     },
-    [idbQueueKey, username, withQueueLock]
+    [idbTodayKey]
   );
 
   const refreshTodayEntries = useCallback(async () => {
@@ -425,8 +462,15 @@ export function ScannerView({
       await set(idbTodayKey, { dateKey: activeKey, entries: serverEntries }).catch(
         () => {}
       );
-      if (mountedRef.current && entriesEpochRef.current === epochBefore) {
-        setEntries(mergeEntriesWithQueue(serverEntries, queue, activeKey, username));
+      if (mountedRef.current) {
+        if (todayDateKeyRef.current !== activeKey) {
+          setTodayDateKey(activeKey);
+        }
+        if (entriesEpochRef.current === epochBefore) {
+          setEntries(
+            mergeEntriesWithQueue(serverEntries, queue, activeKey, username)
+          );
+        }
       }
     } catch {
       // Offline / transient network errors keep cached entries visible
@@ -456,7 +500,10 @@ export function ScannerView({
       }
 
       const seedEntries =
-        initialEntries && initialEntries.length > 0
+        initialEntries &&
+        initialEntries.length > 0 &&
+        activeKey === initialTodayKey &&
+        entriesRef.current.length === 0
           ? initialEntries
           : cachedTodayServer;
 
@@ -482,15 +529,16 @@ export function ScannerView({
     if (!navigator.onLine) return;
 
     const epochBefore = entriesEpochRef.current;
-    const streamedToday = portalBootstrapRef.current?.todayEntries;
-    if (streamedToday && !streamTodayConsumedRef.current) {
+    const unconsumedStream =
+      !streamTodayConsumedRef.current && portalBootstrapRef.current?.todayEntries;
+    if (unconsumedStream && activeKey === initialTodayKey) {
       streamTodayConsumedRef.current = true;
     }
     const useInitialToday = skipInitialTodayFetchRef.current;
     skipInitialTodayFetchRef.current = false;
     const skipTodayApiFetch = Boolean(
-      useInitialToday ||
-        streamedToday ||
+      (useInitialToday && activeKey === initialTodayKey) ||
+        (unconsumedStream && activeKey === initialTodayKey) ||
         (expectServerStream &&
           !streamTodayConsumedRef.current &&
           !portalBootstrapRef.current?.failed.todayEntries &&
@@ -507,14 +555,19 @@ export function ScannerView({
         skipTodayApiFetch
           ? Promise.resolve<{ entries: TodayEntry[] | null }>({
               entries:
-                streamedToday ||
-                (useInitialToday ? initialEntries || [] : null),
+                (unconsumedStream && activeKey === initialTodayKey
+                  ? unconsumedStream
+                  : null) ||
+                (useInitialToday && activeKey === initialTodayKey
+                  ? initialEntries || []
+                  : null),
             })
           : apiFetch<{ entries?: TodayEntry[] }>("/api/attendance?range=today", {
               timeoutMs: 8000,
             }),
       ]);
 
+      lastStudentsFetchRef.current = Date.now();
       const map: Record<string, CachedStudent> = cacheData.students || {};
       if (mountedRef.current) {
         setByRegNo(map);
@@ -559,6 +612,22 @@ export function ScannerView({
     username,
     withQueueLock,
   ]);
+
+  const handleDateRollover = useCallback(
+    async (nextDateKey: string) => {
+      entriesEpochRef.current += 1;
+      setTodayDateKey(nextDateKey);
+      const queue = await withQueueLock(async () => {
+        return (await get<QueuedEntry[]>(idbQueueKey)) || [];
+      }).catch(() => [] as QueuedEntry[]);
+      if (!mountedRef.current) return;
+      setEntries(mergeEntriesWithQueue([], queue, nextDateKey, username));
+      if (navigator.onLine) {
+        void loadCacheAndToday();
+      }
+    },
+    [idbQueueKey, loadCacheAndToday, username, withQueueLock]
+  );
 
   useEffect(() => {
     const streamed = portalBootstrap?.todayEntries;
@@ -627,25 +696,44 @@ export function ScannerView({
       if (mountedRef.current) setIsSyncing(true);
 
       let didSync = false;
+      let totalSkipped = 0;
+      const skippedSamples: string[] = [];
       try {
         // Upload in safe <=500 batches matching backend API limits
         for (let offset = 0; offset < snapshot.length; offset += 500) {
           const batch = snapshot.slice(offset, offset + 500);
-          await apiFetch("/api/attendance/sync", {
+          const syncRes = await apiFetch<{
+            syncedCount?: number;
+            skippedCount?: number;
+            skippedRegNos?: string[];
+          }>("/api/attendance/sync", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ entries: batch }),
             timeoutMs: 15000,
           });
+          totalSkipped += syncRes.skippedCount || 0;
+          if (Array.isArray(syncRes.skippedRegNos)) {
+            skippedSamples.push(...syncRes.skippedRegNos);
+          }
 
-          const sentKeys = new Set(
-            batch.map((q) => `${q.regNo}:${q.dateKey}`)
+          const sentMeta = new Map(
+            batch.map((q) => [
+              `${q.regNo}:${q.dateKey}`,
+              { timestamp: q.timestamp, entryReason: q.entryReason },
+            ])
           );
           await withQueueLock(async () => {
             const latest = (await get<QueuedEntry[]>(idbQueueKey)) || [];
-            const remaining = latest.filter(
-              (q) => !sentKeys.has(`${q.regNo}:${q.dateKey}`)
-            );
+            // Preserve any queue item modified concurrently mid-flight (e.g. reason toggle)
+            const remaining = latest.filter((q) => {
+              const sent = sentMeta.get(`${q.regNo}:${q.dateKey}`);
+              if (!sent) return true;
+              return (
+                sent.timestamp !== q.timestamp ||
+                sent.entryReason !== q.entryReason
+              );
+            });
             await set(idbQueueKey, remaining);
             if (mountedRef.current) setQueuedCount(remaining.length);
           });
@@ -657,12 +745,23 @@ export function ScannerView({
         entriesEpochRef.current += 1;
         await refreshTodayEntries();
         notifyAttendanceSync();
+
+        if (totalSkipped > 0 && mountedRef.current) {
+          showToast(
+            {
+              type: "error",
+              message: `${totalSkipped} offline scan(s) skipped (clock skew or invalid ID${
+                skippedSamples.length > 0
+                  ? `: ${skippedSamples.slice(0, 3).join(", ")}`
+                  : ""
+              }).`,
+            },
+            { silentAudio: true }
+          );
+        }
       } catch (err) {
         if (err instanceof ApiFetchError && err.redirected) {
           return;
-        }
-        if (err instanceof ApiFetchError && err.status >= 400 && err.status < 500) {
-          // Drop malformed queued items only if explicitly rejected 4xx? Keep safe: retry backoff.
         }
         if (didSync) {
           entriesEpochRef.current += 1;
@@ -678,16 +777,23 @@ export function ScannerView({
         if (mountedRef.current) setIsSyncing(false);
       }
     },
-    [idbQueueKey, refreshTodayEntries, withQueueLock]
+    [idbQueueKey, refreshTodayEntries, showToast, withQueueLock]
   );
 
   useEffect(() => {
     setIsOnline(navigator.onLine);
     const unlockAudio = () => {
-      getAudioContext();
+      if (unlockAudioElement()) {
+        window.removeEventListener("touchend", unlockAudio);
+        window.removeEventListener("click", unlockAudio);
+      }
     };
-    window.addEventListener("pointerdown", unlockAudio, { once: true });
-    return () => window.removeEventListener("pointerdown", unlockAudio);
+    window.addEventListener("touchend", unlockAudio, { passive: true });
+    window.addEventListener("click", unlockAudio, { passive: true });
+    return () => {
+      window.removeEventListener("touchend", unlockAudio);
+      window.removeEventListener("click", unlockAudio);
+    };
   }, []);
 
   useEffect(() => {
@@ -704,9 +810,17 @@ export function ScannerView({
     };
     const onOffline = () => setIsOnline(false);
     const onVisibility = () => {
+      const liveDateKey = getISTParts(new Date()).dateKey;
+      if (liveDateKey !== todayDateKeyRef.current) {
+        void handleDateRollover(liveDateKey);
+      }
       if (document.visibilityState === "visible" && navigator.onLine) {
         void flushOfflineQueue();
-        void refreshTodayEntries();
+        if (Date.now() - lastStudentsFetchRef.current > 20 * 60_000) {
+          void loadCacheAndToday();
+        } else {
+          void refreshTodayEntries();
+        }
       }
     };
 
@@ -719,7 +833,11 @@ export function ScannerView({
     }, 5000);
     const refreshTimer = window.setInterval(() => {
       if (document.visibilityState === "visible" && navigator.onLine) {
-        void refreshTodayEntries();
+        if (Date.now() - lastStudentsFetchRef.current > 20 * 60_000) {
+          void loadCacheAndToday();
+        } else {
+          void refreshTodayEntries();
+        }
       }
     }, 10000);
 
@@ -730,7 +848,7 @@ export function ScannerView({
       window.clearInterval(syncTimer);
       window.clearInterval(refreshTimer);
     };
-  }, [flushOfflineQueue, loadCacheAndToday, refreshTodayEntries]);
+  }, [flushOfflineQueue, handleDateRollover, loadCacheAndToday, refreshTodayEntries]);
 
   const queueOffline = useCallback(
     async (
@@ -743,29 +861,42 @@ export function ScannerView({
       dateKey: string,
       entryReason: EntryReasonCode
     ): Promise<boolean> => {
-      const result = await withQueueLock(async () => {
-        const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
-        const dup = queue.find(
-          (q) => q.regNo === regNo && q.dateKey === dateKey
-        );
-        if (dup) {
-          return { duplicate: dup, nextQueueLength: queue.length };
-        }
+      let result: {
+        duplicate?: QueuedEntry;
+        item?: QueuedEntry;
+        nextQueueLength: number;
+      };
+      try {
+        result = await withQueueLock(async () => {
+          const queue = (await get<QueuedEntry[]>(idbQueueKey)) || [];
+          const dup = queue.find(
+            (q) => q.regNo === regNo && q.dateKey === dateKey
+          );
+          if (dup) {
+            return { duplicate: dup, nextQueueLength: queue.length };
+          }
 
-        const item: QueuedEntry = {
-          regNo,
-          studentName,
-          department,
-          yearOfStudy,
-          timestamp: now.toISOString(),
-          dateKey,
-          minutesLate,
-          entryReason,
-        };
-        const nextQueue = [...queue, item];
-        await set(idbQueueKey, nextQueue);
-        return { item, nextQueueLength: nextQueue.length };
-      });
+          const item: QueuedEntry = {
+            regNo,
+            studentName,
+            department,
+            yearOfStudy,
+            timestamp: now.toISOString(),
+            dateKey,
+            minutesLate,
+            entryReason,
+          };
+          const nextQueue = [...queue, item];
+          await set(idbQueueKey, nextQueue);
+          return { item, nextQueueLength: nextQueue.length };
+        });
+      } catch {
+        showToast({
+          type: "error",
+          message: "Device storage unavailable — unable to save offline entry.",
+        });
+        return false;
+      }
 
       if (result.duplicate) {
         showToast({
@@ -843,7 +974,9 @@ export function ScannerView({
         const cached = byRegNo[regNo];
         const studentName = cached?.name || "UNREGISTERED";
         const department = cached?.department || parsed.department;
-        const yearOfStudy = parsed.yearOfStudy;
+        const yearOfStudy = cached
+          ? calculateYearOfStudy(cached.batchYear, now)
+          : parsed.yearOfStudy;
         const minutesLate = calculateMinutesLate(now, cutoffTime);
 
         if (!navigator.onLine) {
@@ -881,7 +1014,9 @@ export function ScannerView({
             ) {
               return prev;
             }
-            return [created, ...prev];
+            const next = [created, ...prev];
+            persistSyncedEntriesCache(next, dateKey);
+            return next;
           });
           notifyAttendanceSync();
           showToast({
@@ -898,6 +1033,7 @@ export function ScannerView({
             if (err.redirected) return false;
             if (err.status === 409) {
               const errData = (err.data || {}) as { existingTimestamp?: string };
+              void refreshTodayEntries();
               showToast({
                 type: "duplicate",
                 message: `Already logged today at ${
@@ -909,7 +1045,7 @@ export function ScannerView({
               });
               return false;
             }
-            if (err.status >= 400 && err.status < 500) {
+            if (err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
               showToast({
                 type: "error",
                 message: err.message || "Failed to record attendance",
@@ -933,7 +1069,7 @@ export function ScannerView({
         inFlightRegNosRef.current.delete(regNo);
       }
     },
-    [byRegNo, cutoffTime, deptMap, queueOffline, showToast]
+    [byRegNo, cutoffTime, deptMap, persistSyncedEntriesCache, queueOffline, refreshTodayEntries, showToast]
   );
 
   const handleQrDecoded = useCallback(
@@ -941,7 +1077,7 @@ export function ScannerView({
       const nowMs = Date.now();
       if (
         lastScanRef.current.value === decodedText &&
-        nowMs - lastScanRef.current.time < 2500
+        nowMs - lastScanRef.current.time < 3500
       ) {
         return;
       }
@@ -1003,9 +1139,15 @@ export function ScannerView({
   const cycleZoom = async () => {
     const track = getActiveVideoTrack();
     if (!track || !zoomRange) return;
-    const steps = [1, 1.5, 2].filter((z) => z <= zoomRange.max);
+    const rawSteps = [zoomRange.min, 1.5, 2, zoomRange.max].filter(
+      (z) => z >= zoomRange.min && z <= zoomRange.max
+    );
+    const steps = Array.from(new Set(rawSteps.map((z) => Number(z.toFixed(1))))).sort(
+      (a, b) => a - b
+    );
+    if (steps.length <= 1) return;
     const nextZoom =
-      steps[(steps.indexOf(zoomLevel) + 1) % steps.length] || 1;
+      steps[(steps.indexOf(zoomLevel) + 1) % steps.length] || steps[0];
     try {
       await track.applyConstraints({
         advanced: [{ zoom: nextZoom } as MediaTrackConstraintSet],
@@ -1035,21 +1177,35 @@ export function ScannerView({
           return;
         }
 
+        const currentCameras = camerasRef.current;
         let cameraTarget: string | { facingMode: string } = {
           facingMode: "environment",
         };
-        if (typeof explicitIdx === "number" && cameras[explicitIdx]) {
+        let selectedLabel = "";
+        if (typeof explicitIdx === "number" && currentCameras[explicitIdx]) {
+          const chosen = currentCameras[explicitIdx];
           setActiveCameraIdx(explicitIdx);
-          cameraTarget = cameras[explicitIdx].id;
+          cameraTarget = chosen.id;
+          selectedLabel = chosen.label;
+          try {
+            window.sessionStorage.setItem("gatepass_cam_id", chosen.id);
+          } catch {
+            // Ignore sessionStorage errors
+          }
         } else {
           try {
             const cachedCamId = window.sessionStorage.getItem("gatepass_cam_id");
-            if (cachedCamId) cameraTarget = cachedCamId;
+            if (cachedCamId) {
+              cameraTarget = cachedCamId;
+              selectedLabel =
+                currentCameras.find((c) => c.id === cachedCamId)?.label || "";
+            }
           } catch {
             // Ignore sessionStorage errors
           }
         }
 
+        const isFront = /front|user|selfie|facetime/i.test(selectedLabel);
         const html5QrCode = new Html5Qrcode("qr-reader-viewport", {
           formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
           experimentalFeatures: { useBarCodeDetectorIfSupported: true },
@@ -1059,25 +1215,34 @@ export function ScannerView({
 
         const runStart = async (
           target: string | { facingMode: string },
-          highRes: boolean
+          resMode: "hd" | "relaxed" | "bare"
         ) => {
           const baseConstraint =
             typeof target === "string"
               ? { deviceId: { exact: target } }
               : { facingMode: { ideal: "environment" } };
 
+          const videoConstraints =
+            resMode === "hd"
+              ? {
+                  ...baseConstraint,
+                  width: { min: 720, ideal: 1920 },
+                  height: { min: 720, ideal: 1080 },
+                }
+              : resMode === "relaxed"
+              ? {
+                  ...baseConstraint,
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 },
+                }
+              : baseConstraint;
+
           await html5QrCode.start(
             target,
             {
-              fps: 24,
-              disableFlip: false,
-              videoConstraints: highRes
-                ? {
-                    ...baseConstraint,
-                    width: { min: 720, ideal: 1920 },
-                    height: { min: 720, ideal: 1080 },
-                  }
-                : baseConstraint,
+              fps: 12,
+              disableFlip: !isFront,
+              videoConstraints,
             },
             (decodedText) => onQrScanRef.current(decodedText),
             () => {}
@@ -1085,23 +1250,38 @@ export function ScannerView({
         };
 
         try {
-          await runStart(cameraTarget, true);
+          await runStart(cameraTarget, "hd");
         } catch (startErr) {
-          const name = startErr instanceof Error ? startErr.name : "";
-          const msg = startErr instanceof Error ? startErr.message : "";
-          if (
-            typeof cameraTarget === "string" ||
-            name === "OverconstrainedError" ||
-            /overconstrained|constraint|notfound/i.test(msg)
-          ) {
-            try {
-              window.sessionStorage.removeItem("gatepass_cam_id");
-            } catch {
-              // Ignore
-            }
-            await runStart({ facingMode: "environment" }, false);
-          } else {
+          const errText =
+            startErr instanceof Error
+              ? `${startErr.name} ${startErr.message}`
+              : String(startErr ?? "");
+
+          if (/permission|notallowed|security/i.test(errText)) {
             throw startErr;
+          }
+
+          // First relax resolution on the exact chosen camera before switching back to environment
+          try {
+            await runStart(cameraTarget, "relaxed");
+          } catch (relaxedErr) {
+            const relText =
+              relaxedErr instanceof Error
+                ? `${relaxedErr.name} ${relaxedErr.message}`
+                : String(relaxedErr ?? "");
+            if (/permission|notallowed|security/i.test(relText)) {
+              throw relaxedErr;
+            }
+            if (typeof cameraTarget === "string") {
+              try {
+                window.sessionStorage.removeItem("gatepass_cam_id");
+              } catch {
+                // Ignore
+              }
+              await runStart({ facingMode: "environment" }, "bare");
+            } else {
+              await runStart({ facingMode: "environment" }, "bare");
+            }
           }
         }
 
@@ -1118,34 +1298,106 @@ export function ScannerView({
           return;
         }
 
+        const activeVid = document.querySelector(
+          "#qr-reader-viewport video"
+        ) as HTMLVideoElement | null;
+        if (activeVid && activeVid.paused) {
+          try {
+            await activeVid.play();
+          } catch {
+            setCameraError(
+              "Autoplay blocked on this device — tap Start Camera to activate preview."
+            );
+            await Promise.resolve(html5QrCode.stop()).catch(() => {});
+            try {
+              html5QrCode.clear();
+            } catch {}
+            scannerRef.current = null;
+            setCameraActive(false);
+            setCameraStarting(false);
+            return;
+          }
+        }
+
         isScanningRef.current = true;
         setCameraActive(true);
         setCameraStarting(false);
         inspectTimerRef.current = window.setTimeout(inspectTrackCapabilities, 250);
 
-        // Enumerate devices asynchronously after stream opens so startup never blocks
-        void Html5Qrcode.getCameras()
-          .then((detected) => {
-            if (!mountedRef.current || detected.length === 0) return;
-            const list = detected.map((d) => ({
-              id: d.id,
-              label: d.label || "Camera",
-            }));
-            setCameras(list);
-            if (typeof explicitIdx !== "number") {
-              const backIdx = list.findIndex((c) =>
-                /back|rear|environment/i.test(c.label)
-              );
-              const chosenIdx = backIdx >= 0 ? backIdx : 0;
-              setActiveCameraIdx(chosenIdx);
-              try {
-                window.sessionStorage.setItem("gatepass_cam_id", list[chosenIdx].id);
-              } catch {
-                // Ignore
+        // Full-resolution native BarcodeDetector fast-pass directly on <video> (no canvas downscale)
+        const BarcodeDetectorCtor = (
+          window as unknown as {
+            BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+              detect: (
+                src: HTMLVideoElement
+              ) => Promise<Array<{ rawValue?: string }>>;
+            };
+          }
+        ).BarcodeDetector;
+        if (BarcodeDetectorCtor) {
+          try {
+            const detector = new BarcodeDetectorCtor({ formats: ["qr_code"] });
+            let busy = false;
+            nativeDetectorLoopRef.current = window.setInterval(() => {
+              if (busy || !mountedRef.current || !isScanningRef.current) return;
+              const vid = document.querySelector(
+                "#qr-reader-viewport video"
+              ) as HTMLVideoElement | null;
+              if (!vid || vid.readyState < 2 || vid.videoWidth === 0) return;
+              busy = true;
+              void detector
+                .detect(vid)
+                .then((codes) => {
+                  if (codes.length > 0 && codes[0]?.rawValue) {
+                    onQrScanRef.current(codes[0].rawValue);
+                  }
+                })
+                .catch(() => {})
+                .finally(() => {
+                  busy = false;
+                });
+            }, 90);
+          } catch {
+            // Native BarcodeDetector fallback handled by html5-qrcode
+          }
+        }
+
+        // Enumerate devices cleanly without spawning a 2nd competing getUserMedia stream
+        if (
+          camerasRef.current.length === 0 &&
+          typeof navigator !== "undefined" &&
+          navigator.mediaDevices?.enumerateDevices
+        ) {
+          void navigator.mediaDevices
+            .enumerateDevices()
+            .then((devices) => {
+              if (!mountedRef.current) return;
+              const list = devices
+                .filter((d) => d.kind === "videoinput" && d.deviceId)
+                .map((d, idx) => ({
+                  id: d.deviceId,
+                  label: d.label || `Camera ${idx + 1}`,
+                }));
+              if (list.length === 0) return;
+              setCameras(list);
+              if (typeof explicitIdx !== "number") {
+                const backIdx = list.findIndex((c) =>
+                  /back|rear|environment/i.test(c.label)
+                );
+                const chosenIdx = backIdx >= 0 ? backIdx : 0;
+                setActiveCameraIdx(chosenIdx);
+                try {
+                  window.sessionStorage.setItem(
+                    "gatepass_cam_id",
+                    list[chosenIdx].id
+                  );
+                } catch {
+                  // Ignore
+                }
               }
-            }
-          })
-          .catch(() => {});
+            })
+            .catch(() => {});
+        }
       } catch (err) {
         if (mountedRef.current && cameraStartSeqRef.current === seq) {
           scannerRef.current = null;
@@ -1154,7 +1406,9 @@ export function ScannerView({
           setCameraStarting(false);
           const rawMsg =
             err instanceof Error
-              ? err.message
+              ? `${err.name} ${err.message}`
+              : typeof err === "string" && err.trim()
+              ? err
               : "Unable to access camera. Use Manual Register No input.";
           setCameraError(
             /permission|notallowed/i.test(rawMsg)
@@ -1243,7 +1497,7 @@ export function ScannerView({
     };
 
     try {
-      if (updatedOfflineQueue || entry.id.startsWith("offline-")) {
+      if (updatedOfflineQueue) {
         if (navigator.onLine) {
           void flushOfflineQueue(true);
         }
@@ -1287,15 +1541,17 @@ export function ScannerView({
       if (data.entry && mountedRef.current) {
         const updatedEntry = data.entry;
         entriesEpochRef.current += 1;
-        setEntries((prev) =>
-          prev.map((item) =>
+        setEntries((prev) => {
+          const next = prev.map((item) =>
             item.id === entry.id ||
             (item.regNo === updatedEntry.regNo &&
               item.dateKey === updatedEntry.dateKey)
               ? updatedEntry
               : item
-          )
-        );
+          );
+          persistSyncedEntriesCache(next, updatedEntry.dateKey);
+          return next;
+        });
       }
       notifyAttendanceSync();
       showToast(
@@ -1397,7 +1653,7 @@ export function ScannerView({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {isOnline ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
               <Wifi className="h-3 w-3" />
@@ -1418,7 +1674,7 @@ export function ScannerView({
               type="button"
               onClick={() => void flushOfflineQueue(true)}
               disabled={isSyncing}
-              className="btn-white inline-flex h-6 items-center gap-1 px-2 text-xs"
+              className="btn-white inline-flex min-h-[34px] items-center gap-1 px-2.5 text-xs"
             >
               <RefreshCw
                 className={`h-3 w-3 ${isSyncing ? "animate-spin" : ""}`}
@@ -1528,8 +1784,8 @@ export function ScannerView({
 
             {cameraActive && (
               <>
-                <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                  <div className="relative h-56 w-56 sm:h-64 sm:w-64">
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center pb-10">
+                  <div className="relative h-48 w-48 sm:h-60 sm:w-60">
                     <span className="absolute left-0 top-0 h-8 w-8 rounded-tl-xl border-l-4 border-t-4 border-white/95" />
                     <span className="absolute right-0 top-0 h-8 w-8 rounded-tr-xl border-r-4 border-t-4 border-white/95" />
                     <span className="absolute bottom-0 left-0 h-8 w-8 rounded-bl-xl border-b-4 border-l-4 border-white/95" />
@@ -1537,7 +1793,7 @@ export function ScannerView({
                   </div>
                 </div>
 
-                <div className="absolute bottom-3 left-0 right-0 flex items-center justify-center gap-2 px-3">
+                <div className="absolute bottom-3 left-0 right-0 flex flex-wrap items-center justify-center gap-2 px-3">
                   {torchSupported && (
                     <button
                       type="button"
@@ -1616,7 +1872,7 @@ export function ScannerView({
                       key={code}
                       type="button"
                       onClick={() => setManualReason(code)}
-                      className={`rounded-md px-2.5 py-2 text-xs font-medium transition-all ${
+                      className={`min-h-[44px] flex items-center justify-center rounded-md px-2.5 py-2 text-center text-xs font-medium leading-tight transition-all ${
                         manualReason === code
                           ? "bg-[#09090B] text-white shadow-sm"
                           : "text-[#3F3F46] hover:text-[#09090B]"
@@ -1632,11 +1888,12 @@ export function ScannerView({
                 id="manual-reg-input"
                 type="text"
                 inputMode="numeric"
-                maxLength={12}
                 value={manualRegNo}
-                onChange={(e) => setManualRegNo(e.target.value)}
+                onChange={(e) =>
+                  setManualRegNo(e.target.value.replace(/\D/g, "").slice(0, 12))
+                }
                 placeholder="Enter 12-digit Register No (e.g. 950024104006)"
-                className="bw-input h-12 w-full px-3.5 font-mono text-sm"
+                className="bw-input h-12 w-full px-3.5 font-mono text-base sm:text-sm"
               />
 
               {manualPreview && (
@@ -1684,7 +1941,7 @@ export function ScannerView({
             type="button"
             onClick={handleDownloadCsv}
             disabled={entries.length === 0}
-            className="btn-white inline-flex h-9 items-center gap-1.5 px-3 text-xs"
+            className="btn-white inline-flex h-10 items-center gap-1.5 px-3 text-xs"
           >
             <Download className="h-3.5 w-3.5" />
             <span>Download CSV</span>
@@ -1740,7 +1997,7 @@ export function ScannerView({
                             type="button"
                             onClick={() => setConfirmReasonEntry(entry)}
                             title="Tap to change reason (asks confirmation)"
-                            className={`inline-flex items-center gap-1 whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                            className={`inline-flex min-h-[34px] items-center gap-1 whitespace-nowrap rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
                               entry.entryReason === "NO_ID_CARD"
                                 ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
                                 : "border-[#D4D4D8] bg-[#FAFAFA] text-[#09090B] hover:bg-[#F4F4F5]"

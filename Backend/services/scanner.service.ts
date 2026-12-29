@@ -5,6 +5,7 @@ import {
 } from "../../Database/client";
 import {
   calculateMinutesLate,
+  calculateYearOfStudy,
   EntryReasonCode,
   getISTParts,
   parseRegisterNumber,
@@ -47,9 +48,16 @@ function validateScanTimestamp(scanDate: Date): void {
   }
 }
 
+function requireCampusId(tenantId: string): string {
+  if (!tenantId || !tenantId.trim()) {
+    throw new ServiceError("Campus session required", 403);
+  }
+  return tenantId;
+}
+
 export const scannerService = {
   async getStudentCache(tenantId: string) {
-    if (!tenantId) throw new ServiceError("Campus session required", 403);
+    requireCampusId(tenantId);
     const db = getTenantDb(tenantId);
 
     const [students, config] = await Promise.all([
@@ -90,7 +98,7 @@ export const scannerService = {
     timestampRaw?: string,
     entryReasonRaw?: string
   ) {
-    if (!tenantId) throw new ServiceError("Campus session required", 403);
+    requireCampusId(tenantId);
     const db = getTenantDb(tenantId);
 
     const regNo = regNoRaw.trim();
@@ -140,6 +148,10 @@ export const scannerService = {
       student = await db.student.findFirst({ where: { regNo } });
     }
 
+    const yearOfStudy = student
+      ? calculateYearOfStudy(student.batchYear, scanDate)
+      : parsed.yearOfStudy;
+
     try {
       const entry = await db.lateEntry.create({
         data: {
@@ -149,7 +161,7 @@ export const scannerService = {
           department:
             sanitizeCsvUnsafeText(student?.department ?? parsed.department) ||
             parsed.department,
-          yearOfStudy: parsed.yearOfStudy,
+          yearOfStudy,
           timestamp: scanDate,
           dateKey,
           minutesLate: calculateMinutesLate(scanDate, config.cutoffTime),
@@ -192,9 +204,9 @@ export const scannerService = {
     entries: OfflineSyncInput[],
     recordedBy: string
   ) {
-    if (!tenantId) throw new ServiceError("Campus session required", 403);
+    requireCampusId(tenantId);
     if (!Array.isArray(entries) || entries.length === 0) {
-      return { syncedCount: 0, skippedCount: 0 };
+      return { syncedCount: 0, skippedCount: 0, duplicateCount: 0, skippedRegNos: [] as string[] };
     }
     if (entries.length > 500) {
       throw new ServiceError("Sync batch exceeds 500 entry limit", 400);
@@ -202,13 +214,15 @@ export const scannerService = {
 
     const db = getTenantDb(tenantId);
     const config = await getTenantConfigCached(tenantId);
-    const now = Date.now();
+    if (!config) {
+      throw new ServiceError("College configuration not found", 404);
+    }
 
+    const now = Date.now();
     const sanitized: Array<{
       regNo: string;
-      studentName: string;
-      department: string;
-      yearOfStudy: number;
+      parsedDept: string;
+      parsedYear: number;
       timestamp: Date;
       dateKey: string;
       minutesLate: number;
@@ -216,6 +230,7 @@ export const scannerService = {
     }> = [];
 
     let skippedCount = 0;
+    const skippedRegNos: string[] = [];
 
     for (const e of entries) {
       if (!e || typeof e !== "object") {
@@ -223,65 +238,74 @@ export const scannerService = {
         continue;
       }
       const regNo = typeof e.regNo === "string" ? e.regNo.trim() : "";
-      const ts = parseValidDate(e.timestamp);
+      const tsRaw = parseValidDate(e.timestamp);
       if (
         !/^\d{12}$/.test(regNo) ||
-        !ts ||
-        ts.getTime() > now + 5 * 60_000 ||
-        ts.getTime() < now - 365 * 86400_000
+        !tsRaw ||
+        tsRaw.getTime() > now + 15 * 60_000 ||
+        tsRaw.getTime() < now - 365 * 86400_000
       ) {
         skippedCount += 1;
+        if (regNo) skippedRegNos.push(regNo);
         continue;
       }
 
-      // Compute canonical IST dateKey & yearOfStudy server-side from timestamp & regNo
-      const { dateKey } = getISTParts(ts);
-      const parsed = config ? parseRegisterNumber(regNo, config.deptMap, ts) : null;
-      const clientName =
-        typeof e.studentName === "string"
-          ? sanitizeCsvUnsafeText(e.studentName).toUpperCase()
-          : "";
-      const clientDept =
-        typeof e.department === "string"
-          ? sanitizeCsvUnsafeText(e.department).toUpperCase()
-          : "";
-      const minutesLateRaw = Number(e.minutesLate);
-      const minutesLate = Number.isFinite(minutesLateRaw)
-        ? Math.min(1440, Math.max(0, Math.round(minutesLateRaw)))
-        : calculateMinutesLate(ts, config?.cutoffTime || "09:00");
+      // Clamp minor device clock skew (<15m) back to server now
+      const ts = new Date(Math.min(tsRaw.getTime(), now));
+      const parsed = parseRegisterNumber(regNo, config.deptMap, ts);
+      if (!parsed) {
+        skippedCount += 1;
+        skippedRegNos.push(regNo);
+        continue;
+      }
 
+      const { dateKey } = getISTParts(ts);
       sanitized.push({
         regNo,
-        studentName: clientName || "UNREGISTERED",
-        department: clientDept || parsed?.department || "UNKNOWN",
-        yearOfStudy: parsed?.yearOfStudy || 1,
+        parsedDept: parsed.department,
+        parsedYear: parsed.yearOfStudy,
         timestamp: ts,
         dateKey,
-        minutesLate,
+        minutesLate: calculateMinutesLate(ts, config.cutoffTime),
         entryReason: normalizeReason(e.entryReason),
       });
     }
 
     if (sanitized.length === 0) {
-      return { syncedCount: 0, skippedCount };
+      return { syncedCount: 0, skippedCount, duplicateCount: 0, skippedRegNos };
     }
 
-    // Resolve authoritative names/departments from DB when available
+    // Resolve authoritative names/departments/batchYears strictly from server DB
     const uniqueRegNos = Array.from(new Set(sanitized.map((s) => s.regNo)));
     const dbStudents = await db.student.findMany({
       where: { regNo: { in: uniqueRegNos } },
-      select: { regNo: true, name: true, department: true },
+      select: { regNo: true, name: true, department: true, batchYear: true },
     });
-    const studentLookup = new Map(dbStudents.map((s) => [s.regNo, s]));
+    const studentByKey = new Map<string, (typeof dbStudents)[number]>();
+    const studentByReg = new Map<string, (typeof dbStudents)[number]>();
+    for (const st of dbStudents) {
+      studentByKey.set(`${st.regNo}:${st.department}`, st);
+      if (!studentByReg.has(st.regNo)) {
+        studentByReg.set(st.regNo, st);
+      }
+    }
 
     const validData = sanitized.map((s) => {
-      const matched = studentLookup.get(s.regNo);
+      const matched =
+        studentByKey.get(`${s.regNo}:${s.parsedDept}`) ||
+        studentByReg.get(s.regNo);
       return {
         tenantId,
         regNo: s.regNo,
-        studentName: matched?.name || s.studentName || "UNREGISTERED",
-        department: matched?.department || s.department,
-        yearOfStudy: s.yearOfStudy,
+        studentName: matched
+          ? sanitizeCsvUnsafeText(matched.name).toUpperCase() || "UNREGISTERED"
+          : "UNREGISTERED",
+        department: matched
+          ? sanitizeCsvUnsafeText(matched.department).toUpperCase() || s.parsedDept
+          : s.parsedDept,
+        yearOfStudy: matched
+          ? calculateYearOfStudy(matched.batchYear, s.timestamp)
+          : s.parsedYear,
         timestamp: s.timestamp,
         dateKey: s.dateKey,
         minutesLate: s.minutesLate,
@@ -292,16 +316,25 @@ export const scannerService = {
 
     const CHUNK = 500;
     let syncedCount = 0;
-    for (let i = 0; i < validData.length; i += CHUNK) {
-      const chunk = validData.slice(i, i + CHUNK);
-      const result = await db.lateEntry.createMany({
-        data: chunk,
-        skipDuplicates: true,
-      });
-      syncedCount += result.count;
+    try {
+      for (let i = 0; i < validData.length; i += CHUNK) {
+        const chunk = validData.slice(i, i + CHUNK);
+        const result = await db.lateEntry.createMany({
+          data: chunk,
+          skipDuplicates: true,
+        });
+        syncedCount += result.count;
+      }
+    } catch (err) {
+      mapPrismaError(err, { conflict: "Offline sync database error" });
     }
 
-    return { syncedCount, skippedCount };
+    return {
+      syncedCount,
+      skippedCount,
+      duplicateCount: Math.max(0, validData.length - syncedCount),
+      skippedRegNos,
+    };
   },
 
   async updateEntryReason(
@@ -314,7 +347,7 @@ export const scannerService = {
       entryReason: string;
     }
   ) {
-    if (!tenantId) throw new ServiceError("Campus session required", 403);
+    requireCampusId(tenantId);
     const reason = (input.entryReason || "").trim().toUpperCase();
     if (reason !== "NO_ID_CARD" && reason !== "DAMAGED_QR") {
       throw new ServiceError("Reason must be NO_ID_CARD or DAMAGED_QR", 400);
@@ -323,35 +356,35 @@ export const scannerService = {
     const db = getTenantDb(tenantId);
     const todayKey = getISTParts().dateKey;
 
-    let target = null;
-    if (input.id && !input.id.startsWith("offline-")) {
-      target = await db.lateEntry.findFirst({ where: { id: input.id } });
-    }
-    if (!target && input.regNo && /^\d{12}$/.test(input.regNo.trim())) {
-      const lookupDateKey = input.dateKey?.trim() || todayKey;
-      target = await db.lateEntry.findUnique({
-        where: {
-          tenantId_regNo_dateKey: {
-            tenantId,
-            regNo: input.regNo.trim(),
-            dateKey: lookupDateKey,
-          },
-        },
-      });
-    }
-
-    if (!target) {
-      throw new ServiceError("Today's attendance entry not found", 404);
-    }
-    if (target.dateKey !== todayKey) {
-      throw new ServiceError(
-        "Only today's entries can be updated from the scanner",
-        403
-      );
-    }
-
     try {
       const updated = await db.$transaction(async (tx) => {
+        let target = null;
+        if (input.id && !input.id.startsWith("offline-")) {
+          target = await tx.lateEntry.findFirst({ where: { id: input.id } });
+        }
+        if (!target && input.regNo && /^\d{12}$/.test(input.regNo.trim())) {
+          const lookupDateKey = input.dateKey?.trim() || todayKey;
+          target = await tx.lateEntry.findUnique({
+            where: {
+              tenantId_regNo_dateKey: {
+                tenantId,
+                regNo: input.regNo.trim(),
+                dateKey: lookupDateKey,
+              },
+            },
+          });
+        }
+
+        if (!target) {
+          throw new ServiceError("Today's attendance entry not found", 404);
+        }
+        if (target.dateKey !== todayKey) {
+          throw new ServiceError(
+            "Only today's entries can be updated from the scanner",
+            403
+          );
+        }
+
         const row = await tx.lateEntry.update({
           where: { id: target.id },
           data: { entryReason: reason },

@@ -188,6 +188,9 @@ async function migrate() {
       `CREATE INDEX IF NOT EXISTS "Student_tenantId_batchYear_idx" ON "Student"("tenantId", "batchYear");`
     );
     await prisma.$executeRawUnsafe(
+      `CREATE INDEX IF NOT EXISTS "Student_tenantId_department_regNo_idx" ON "Student"("tenantId", "department", "regNo");`
+    );
+    await prisma.$executeRawUnsafe(
       `INSERT INTO "Student" ("tenantId", "regNo", "name", "department", "batchYear")
        SELECT $1, "regNo", "name", "department", "batchYear" FROM "Student_mt_backup"
        ON CONFLICT ("tenantId", "regNo", "department") DO NOTHING;`,
@@ -210,7 +213,7 @@ async function migrate() {
       `ALTER TABLE "GraduatedStudent" DROP CONSTRAINT IF EXISTS "GraduatedStudent_pkey";`
     );
     await prisma.$executeRawUnsafe(
-      `ALTER TABLE "GraduatedStudent" ADD CONSTRAINT "GraduatedStudent_pkey" PRIMARY KEY ("tenantId", "regNo");`
+      `ALTER TABLE "GraduatedStudent" ADD CONSTRAINT "GraduatedStudent_pkey" PRIMARY KEY ("tenantId", "regNo", "department");`
     );
     await prisma.$executeRawUnsafe(`DROP INDEX IF EXISTS "GraduatedStudent_department_idx";`);
     await prisma.$executeRawUnsafe(`DROP INDEX IF EXISTS "GraduatedStudent_batchYear_idx";`);

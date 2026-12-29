@@ -6,7 +6,11 @@ import {
   invalidateTenantConfigCache,
   prisma,
 } from "../../Database/client";
-import { getISTParts, sanitizeCsvUnsafeText } from "../shared/auParser";
+import {
+  getISTParts,
+  isValidCutoffTime,
+  sanitizeCsvUnsafeText,
+} from "../shared/auParser";
 import { ServiceError } from "../shared/httpServer";
 import { mapPrismaError } from "../shared/prismaErrors";
 import { assertValidPasswordInput } from "./auth.service";
@@ -31,12 +35,23 @@ function parseExpiryDate(raw: unknown): Date | null {
   if (!trimmed) return null;
 
   // Date-only input YYYY-MM-DD expires at end of day IST (23:59:59+05:30)
-  const dt = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  const dt = dateOnlyMatch
     ? new Date(`${trimmed}T23:59:59+05:30`)
     : new Date(trimmed);
 
   if (Number.isNaN(dt.getTime())) {
     throw new ServiceError("Invalid expiry date", 400);
+  }
+  if (dateOnlyMatch) {
+    const parts = getISTParts(dt);
+    if (
+      parts.year !== Number(dateOnlyMatch[1]) ||
+      parts.month !== Number(dateOnlyMatch[2]) ||
+      parts.day !== Number(dateOnlyMatch[3])
+    ) {
+      throw new ServiceError("Invalid calendar expiry date", 400);
+    }
   }
   return dt;
 }
@@ -173,7 +188,7 @@ export const ceoService = {
     const slug = (input.slug || "").trim().toLowerCase();
     const name = sanitizeCsvUnsafeText(input.name || "");
     const adminUsername = sanitizeCsvUnsafeText(input.adminUsername || "");
-    assertValidPasswordInput(input.adminPassword, 6);
+    assertValidPasswordInput(input.adminPassword, 8);
 
     if (!/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(slug)) {
       throw new ServiceError(
@@ -191,10 +206,10 @@ export const ceoService = {
       throw new ServiceError("Initial Super Admin username is required", 400);
     }
 
-    const cutoffTime =
-      input.cutoffTime && /^\d{2}:\d{2}$/.test(input.cutoffTime)
-        ? input.cutoffTime
-        : "09:00";
+    if (input.cutoffTime !== undefined && !isValidCutoffTime(input.cutoffTime)) {
+      throw new ServiceError("cutoffTime must be HH:MM (00:00–23:59)", 400);
+    }
+    const cutoffTime = input.cutoffTime || "09:00";
     const plan = ["FREE", "STANDARD", "ENTERPRISE"].includes(
       String(input.plan || "").toUpperCase()
     )
@@ -221,10 +236,20 @@ export const ceoService = {
       Object.keys(input.deptMapJson).length > 0
     ) {
       const cleaned: Record<string, string> = {};
+      const seenNames = new Set<string>();
       for (const [k, v] of Object.entries(input.deptMapJson)) {
         if (typeof v === "string" && /^\d{3}$/.test(k.trim())) {
-          const cleanV = sanitizeCsvUnsafeText(v).toUpperCase();
-          if (cleanV) cleaned[k.trim()] = cleanV;
+          const cleanV = sanitizeCsvUnsafeText(v).toUpperCase().slice(0, 24);
+          if (cleanV) {
+            if (seenNames.has(cleanV)) {
+              throw new ServiceError(
+                `Duplicate department name '${cleanV}' across codes`,
+                400
+              );
+            }
+            seenNames.add(cleanV);
+            cleaned[k.trim()] = cleanV;
+          }
         }
       }
       if (Object.keys(cleaned).length > 0) deptMap = cleaned;
@@ -376,10 +401,10 @@ export const ceoService = {
     if (input.expiresAt !== undefined) {
       data.expiresAt = parseExpiryDate(input.expiresAt);
     }
-    if (
-      typeof input.cutoffTime === "string" &&
-      /^\d{2}:\d{2}$/.test(input.cutoffTime)
-    ) {
+    if (input.cutoffTime !== undefined) {
+      if (typeof input.cutoffTime !== "string" || !isValidCutoffTime(input.cutoffTime)) {
+        throw new ServiceError("cutoffTime must be HH:MM (00:00–23:59)", 400);
+      }
       data.cutoffTime = input.cutoffTime;
     }
 
@@ -388,7 +413,7 @@ export const ceoService = {
         where: { id: tenantId },
         data,
       });
-      invalidateTenantConfigCache(tenantId);
+      await invalidateTenantConfigCache(tenantId);
 
       const action =
         typeof input.isActive === "boolean" && input.isActive !== current.isActive
@@ -430,17 +455,22 @@ export const ceoService = {
     }
 
     try {
-      const sessionIds = await prisma.$transaction(async (tx) => {
-        const activeSessions = await tx.session.findMany({
-          where: { tenantId, revokedAt: null },
-          select: { id: true },
-        });
-        await tx.tenant.delete({ where: { id: tenantId } });
-        return activeSessions.map((s) => s.id);
-      });
+      const sessionIds = await prisma.$transaction(
+        async (tx) => {
+          const activeSessions = await tx.session.findMany({
+            where: { tenantId, revokedAt: null },
+            select: { id: true },
+          });
+          await tx.tenant.delete({ where: { id: tenantId } });
+          return activeSessions.map((s) => s.id);
+        },
+        { timeout: 30000 }
+      );
 
-      invalidateTenantConfigCache(tenantId);
-      for (const sid of sessionIds) invalidateSessionCache(sid);
+      await Promise.all([
+        invalidateTenantConfigCache(tenantId),
+        ...sessionIds.map((sid) => invalidateSessionCache(sid)),
+      ]);
 
       await writePlatformAudit(
         actorUsername,
@@ -482,7 +512,25 @@ export const ceoService = {
     if (!tenantId || !userId) {
       throw new ServiceError("tenantId and userId are required", 400);
     }
-    assertValidPasswordInput(newPassword, 6);
+
+    const targetMeta = await prisma.user.findFirst({
+      where: {
+        id: userId,
+        tenantId,
+        role: { in: [Role.SUPER_ADMIN, Role.DEAN] },
+      },
+      select: { role: true },
+    });
+    if (!targetMeta) {
+      throw new ServiceError(
+        "Admin/Dean account not found for this college",
+        404
+      );
+    }
+    assertValidPasswordInput(
+      newPassword,
+      targetMeta.role === Role.SUPER_ADMIN ? 8 : 6
+    );
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
 
@@ -525,7 +573,7 @@ export const ceoService = {
         };
       });
 
-      for (const sid of revokedIds) invalidateSessionCache(sid);
+      await Promise.all(revokedIds.map((sid) => invalidateSessionCache(sid)));
 
       const summary = `Platform CEO reset password for ${target.role} '${target.username}' at college '${target.tenant?.slug}'`;
       await Promise.all([

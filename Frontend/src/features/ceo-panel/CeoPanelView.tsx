@@ -23,6 +23,7 @@ import {
   ShieldOff,
   X,
 } from "lucide-react";
+import { getISTParts } from "@backend/shared/auParser";
 import {
   ApiFetchError,
   apiFetch,
@@ -207,6 +208,7 @@ export function CeoPanelView({
   const [deletingTenant, setDeletingTenant] = useState<TenantRow | null>(null);
   const [deleteConfirmSlug, setDeleteConfirmSlug] = useState("");
   const [deletingBusy, setDeletingBusy] = useState(false);
+  const [modalError, setModalError] = useState("");
 
   // CEO Account Password Form
   const [currentPassword, setCurrentPassword] = useState("");
@@ -216,6 +218,7 @@ export function CeoPanelView({
   const mountedRef = useRef(true);
   const bannerTimerRef = useRef<number | null>(null);
   const overviewAbortRef = useRef<AbortController | null>(null);
+  const adminsAbortRef = useRef<AbortController | null>(null);
   const portalBootstrap = usePortalBootstrap();
   const portalBootstrapRef = useRef(portalBootstrap);
   portalBootstrapRef.current = portalBootstrap;
@@ -227,6 +230,7 @@ export function CeoPanelView({
     return () => {
       mountedRef.current = false;
       overviewAbortRef.current?.abort();
+      adminsAbortRef.current?.abort();
       if (bannerTimerRef.current !== null) {
         window.clearTimeout(bannerTimerRef.current);
       }
@@ -336,7 +340,7 @@ export function CeoPanelView({
       setLoading(false);
     }
 
-    const streamed = portalBootstrapRef.current?.ceoData;
+    const streamed = expectServerStream ? portalBootstrapRef.current?.ceoData : undefined;
     if (streamed && !streamConsumedRef.current) {
       streamConsumedRef.current = true;
       applyCeoData(streamed);
@@ -355,11 +359,12 @@ export function CeoPanelView({
   }, [applyCeoData, expectServerStream, initialData, loadOverview]);
 
   useEffect(() => {
+    if (!expectServerStream) return;
     const streamed = portalBootstrap?.ceoData;
     if (!streamed || streamConsumedRef.current) return;
     streamConsumedRef.current = true;
     applyCeoData(streamed);
-  }, [applyCeoData, portalBootstrap?.ceoData]);
+  }, [applyCeoData, expectServerStream, portalBootstrap?.ceoData]);
 
   useEffect(() => {
     if (!expectServerStream || streamConsumedRef.current) return;
@@ -404,10 +409,26 @@ export function CeoPanelView({
     e.preventDefault();
     const slug = newSlug.trim().toLowerCase();
     const name = newName.trim();
-    if (!slug || !name || !newAdminUsername.trim() || newAdminPassword.length < 6) {
+    const adminUser = newAdminUsername.trim();
+    if (!/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(slug)) {
       showBanner(
         "error",
-        "Complete all required college & initial Super Admin fields (min 6-char password)."
+        "College Code must be 3–32 lowercase letters, digits, or hyphens."
+      );
+      return;
+    }
+    if (
+      ["platform", "ceo", "admin", "api", "login", "scan", "dashboard", "dean"].includes(
+        slug
+      )
+    ) {
+      showBanner("error", `College Code "${slug}" is reserved.`);
+      return;
+    }
+    if (name.length < 3 || adminUser.length < 2 || newAdminPassword.length < 8) {
+      showBanner(
+        "error",
+        "Require College Name (>=3 chars), Admin Username (>=2 chars), and min 8-char password."
       );
       return;
     }
@@ -490,18 +511,22 @@ export function CeoPanelView({
   };
 
   const openEditModal = (t: TenantRow) => {
+    setModalError("");
     setEditingTenant(t);
     setEditName(t.name);
     setEditPlan(t.plan);
     setEditMaxStudents(t.maxStudents);
     setEditMaxUsers(t.maxUsers);
     setEditCutoff(t.cutoffTime);
-    setEditExpiresAt(t.expiresAt ? t.expiresAt.slice(0, 10) : "");
+    setEditExpiresAt(
+      t.expiresAt ? getISTParts(new Date(t.expiresAt)).dateKey : ""
+    );
   };
 
   const requestSaveEditTenant = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTenant) return;
+    setModalError("");
     const target = editingTenant;
     const payload = {
       tenantId: target.id,
@@ -530,16 +555,18 @@ export function CeoPanelView({
           await loadOverview(true);
         } catch (err) {
           if (err instanceof ApiFetchError && err.redirected) return;
-          showBanner(
-            "error",
-            err instanceof Error ? err.message : "Update failed."
-          );
+          setModalError(err instanceof Error ? err.message : "Update failed.");
         }
       },
     });
   };
 
   const openSupportResetModal = async (t: TenantRow) => {
+    adminsAbortRef.current?.abort();
+    const controller = new AbortController();
+    adminsAbortRef.current = controller;
+
+    setModalError("");
     setResetTenant(t);
     setResetNewPassword("");
     setTenantAdmins([]);
@@ -548,34 +575,38 @@ export function CeoPanelView({
     try {
       const data = await apiFetch<{ admins?: TenantAdminRow[] }>(
         `/api/ceo/tenants/admins?tenantId=${encodeURIComponent(t.id)}`,
-        { timeoutMs: 12000 }
+        { signal: controller.signal, timeoutMs: 12000 }
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || controller.signal.aborted) return;
       const admins = data.admins || [];
       setTenantAdmins(admins);
       if (admins.length > 0) setSelectedAdminId(admins[0].id);
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
       if (err instanceof ApiFetchError && err.redirected) return;
-      showBanner(
-        "error",
+      setModalError(
         err instanceof Error ? err.message : "Failed to load college admins."
       );
     } finally {
-      if (mountedRef.current) setLoadingAdmins(false);
+      if (mountedRef.current && !controller.signal.aborted) {
+        setLoadingAdmins(false);
+      }
     }
   };
 
   const requestResetAdminPassword = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetTenant || !selectedAdminId || resetNewPassword.length < 6) {
-      showBanner(
-        "error",
-        "Select an Admin/Dean account and enter min 6-char password."
+    if (!resetTenant) return;
+    setModalError("");
+    const targetUser = tenantAdmins.find((a) => a.id === selectedAdminId);
+    const minLen = targetUser?.role === "SUPER_ADMIN" ? 8 : 6;
+    if (!selectedAdminId || resetNewPassword.length < minLen) {
+      setModalError(
+        `Select an Admin/Dean account and enter min ${minLen}-char password.`
       );
       return;
     }
     const t = resetTenant;
-    const targetUser = tenantAdmins.find((a) => a.id === selectedAdminId);
     const adminId = selectedAdminId;
     const pwd = resetNewPassword;
 
@@ -607,8 +638,7 @@ export function CeoPanelView({
           await loadOverview(true);
         } catch (err) {
           if (err instanceof ApiFetchError && err.redirected) return;
-          showBanner(
-            "error",
+          setModalError(
             err instanceof Error ? err.message : "Password reset failed."
           );
         }
@@ -619,6 +649,7 @@ export function CeoPanelView({
   const handleConfirmDeleteTenant = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deletingTenant) return;
+    setModalError("");
     setDeletingBusy(true);
     try {
       await apiFetch("/api/ceo/tenants", {
@@ -639,10 +670,7 @@ export function CeoPanelView({
       await loadOverview(true);
     } catch (err) {
       if (err instanceof ApiFetchError && err.redirected) return;
-      showBanner(
-        "error",
-        err instanceof Error ? err.message : "Delete failed."
-      );
+      setModalError(err instanceof Error ? err.message : "Delete failed.");
     } finally {
       if (mountedRef.current) setDeletingBusy(false);
     }
@@ -650,8 +678,8 @@ export function CeoPanelView({
 
   const requestChangeCeoPassword = (e: React.FormEvent) => {
     e.preventDefault();
-    if (nextCeoPassword.length < 6) {
-      showBanner("error", "New password must be at least 6 characters.");
+    if (nextCeoPassword.length < 8) {
+      showBanner("error", "New CEO password must be at least 8 characters.");
       return;
     }
     if (nextCeoPassword !== confirmCeoPassword) {
@@ -1042,6 +1070,7 @@ export function CeoPanelView({
                             <button
                               type="button"
                               onClick={() => {
+                                setModalError("");
                                 setDeletingTenant(t);
                                 setDeleteConfirmSlug("");
                               }}
@@ -1216,10 +1245,10 @@ export function CeoPanelView({
                 </label>
                 <PasswordInput
                   required
-                  minLength={6}
                   value={newAdminPassword}
                   onChange={setNewAdminPassword}
-                  placeholder="Minimum 6 characters"
+                  minLength={8}
+                  placeholder="Minimum 8 characters"
                 />
               </div>
             </div>
@@ -1315,11 +1344,11 @@ export function CeoPanelView({
 
             <div>
               <label className="mb-1 block text-xs font-medium text-[#09090B]">
-                New Password (6–72 chars)
+                New Password (8–72 chars)
               </label>
               <PasswordInput
                 required
-                minLength={6}
+                minLength={8}
                 autoComplete="new-password"
                 value={nextCeoPassword}
                 onChange={setNextCeoPassword}
@@ -1333,7 +1362,7 @@ export function CeoPanelView({
               </label>
               <PasswordInput
                 required
-                minLength={6}
+                minLength={8}
                 autoComplete="new-password"
                 value={confirmCeoPassword}
                 onChange={setConfirmCeoPassword}
@@ -1452,6 +1481,11 @@ export function CeoPanelView({
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {modalError && (
+              <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                {modalError}
+              </div>
+            )}
             <form onSubmit={requestSaveEditTenant} className="space-y-3">
               <div>
                 <label className="mb-1 block text-xs font-medium">
@@ -1566,6 +1600,11 @@ export function CeoPanelView({
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {modalError && (
+              <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                {modalError}
+              </div>
+            )}
             {loadingAdmins ? (
               <p className="py-4 text-xs text-[#3F3F46]">
                 Loading college admin &amp; dean accounts...
@@ -1656,6 +1695,11 @@ export function CeoPanelView({
               {deletingTenant.counts.users} users, and{" "}
               {deletingTenant.counts.totalEntries} late entries.
             </p>
+            {modalError && (
+              <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                {modalError}
+              </div>
+            )}
             <form onSubmit={handleConfirmDeleteTenant} className="mt-4 space-y-3">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[#09090B]">

@@ -41,6 +41,7 @@ export function TopNav({
       await fetch("/api/auth/logout", {
         method: "POST",
         credentials: "same-origin",
+        signal: AbortSignal.timeout(2500),
       }).catch(() => {});
     } finally {
       await purgeClientAuthCaches({ keepOfflineQueue: true });

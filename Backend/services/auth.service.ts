@@ -9,7 +9,11 @@ import {
   UserRole,
 } from "../shared/authMiddleware";
 import { ServiceError } from "../shared/httpServer";
-import { checkFixedWindowLimit, recordRateHit } from "../shared/rateLimit";
+import {
+  checkFixedWindowLimit,
+  clearRateLimit,
+  recordRateHit,
+} from "../shared/rateLimit";
 
 export interface LoginClientMeta {
   userAgent?: string | null;
@@ -275,9 +279,10 @@ export const authService = {
       return others.map((o) => o.id);
     });
 
-    for (const sid of revokedIds) {
-      invalidateSessionCache(sid);
-    }
+    await Promise.all([
+      clearRateLimit(rateBucket).catch(() => {}),
+      ...revokedIds.map((sid) => invalidateSessionCache(sid)),
+    ]);
 
     return { ok: true, revokedOtherSessions: revokedIds.length };
   },
@@ -320,7 +325,7 @@ export const authService = {
     if (updated.count === 0) {
       throw new ServiceError("Active session not found", 404);
     }
-    invalidateSessionCache(sessionId);
+    await invalidateSessionCache(sessionId);
     return { ok: true };
   },
 
@@ -332,6 +337,6 @@ export const authService = {
         data: { revokedAt: new Date() },
       })
       .catch(() => {});
-    invalidateSessionCache(sessionId);
+    await invalidateSessionCache(sessionId);
   },
 };

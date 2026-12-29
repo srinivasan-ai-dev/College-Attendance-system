@@ -59,7 +59,9 @@ function verifyInternalGatewaySecret(
 }
 
 async function resolveAuthenticatedUser(
-  headers: http.IncomingHttpHeaders
+  headers: http.IncomingHttpHeaders,
+  method: string,
+  path: string
 ): Promise<AuthUser | null> {
   // Never fall back to raw spoofable x-user-* headers — require cryptographic JWT
   const authHeader = headers["authorization"];
@@ -70,15 +72,23 @@ async function resolveAuthenticatedUser(
   const verified = await verifyAuthToken(authHeader.slice(7));
   if (!verified) return null;
 
+  const bypassCache =
+    method !== "GET" ||
+    path.startsWith("/admin") ||
+    path.startsWith("/ceo");
+
   if (verified.role === "CEO") {
-    const sessionValid = await isSessionActiveCached(verified.sessionId);
+    const sessionValid = await isSessionActiveCached(verified.sessionId, {
+      bypassCache,
+    });
     return sessionValid ? verified : null;
   }
 
   if (!verified.tenantId) return null;
   const { sessionValid, config } = await getSessionAndTenantCached(
     verified.sessionId,
-    verified.tenantId
+    verified.tenantId,
+    { bypassCache }
   );
   if (!sessionValid || !isTenantActive(config)) return null;
 
@@ -141,7 +151,14 @@ export function createMicroservice(serviceName: string, defaultPort: number) {
     res.setHeader("Content-Type", "application/json");
     res.setHeader("Cache-Control", "no-store, private");
     const method = (req.method || "GET").toUpperCase();
-    const url = new URL(req.url || "/", `http://localhost:${defaultPort}`);
+    let url: URL;
+    try {
+      url = new URL(req.url || "/", `http://localhost:${defaultPort}`);
+    } catch {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: "Malformed request URL" }));
+      return;
+    }
     const path = url.pathname;
 
     if (method === "GET" && path === "/health") {
@@ -173,7 +190,7 @@ export function createMicroservice(serviceName: string, defaultPort: number) {
         throw new ServiceError("Forbidden internal gateway request", 403);
       }
 
-      const user = await resolveAuthenticatedUser(req.headers);
+      const user = await resolveAuthenticatedUser(req.headers, method, path);
 
       if (def.allowedRoles !== "PUBLIC") {
         if (!user) throw new ServiceError("Unauthorized", 401);

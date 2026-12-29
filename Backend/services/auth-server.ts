@@ -42,10 +42,7 @@ app.route("POST", "/login", "PUBLIC", async ({ body }) => {
     await clearLoginRateLimit(ipAddress, acctKey);
     return { status: 200, data };
   } catch (err) {
-    if (
-      err instanceof ServiceError &&
-      (err.statusCode === 401 || err.statusCode === 403 || err.statusCode === 400)
-    ) {
+    if (err instanceof ServiceError && err.statusCode === 401) {
       await recordFailedLogin(ipAddress, acctKey);
     }
     throw err;

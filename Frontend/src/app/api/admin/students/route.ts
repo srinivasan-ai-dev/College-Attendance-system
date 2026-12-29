@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { adminService, StudentImportInput } from "@backend/services/admin.service";
 import { callService, parseJsonObject, requireApiAuth } from "@/lib/gateway";
 
+export const maxDuration = 30;
+
 export async function POST(request: NextRequest) {
   const auth = await requireApiAuth(request, ["SUPER_ADMIN"]);
   if ("error" in auth) return auth.error;

@@ -22,16 +22,21 @@ const PUBLIC_PATHS = [
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-function buildPageNonceCsp(nonce: string): string {
+function buildPageCsp(nonce?: string): string {
   const isProd = process.env.NODE_ENV === "production";
+  const scriptSrc = nonce
+    ? `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${
+        isProd ? "" : " 'unsafe-eval'"
+      }`
+    : `script-src 'self' 'unsafe-inline'${isProd ? "" : " 'unsafe-eval'"}`;
   return [
     "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${
-      isProd ? "" : " 'unsafe-eval'"
-    }`,
+    scriptSrc,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "media-src 'self' blob: mediastream:",
+    "worker-src 'self'",
+    "manifest-src 'self'",
     "font-src 'self' data:",
     "connect-src 'self'",
     "object-src 'none'",
@@ -46,6 +51,9 @@ function isValidSameOrigin(request: NextRequest): boolean {
   if (secFetchSite === "cross-site") {
     return false;
   }
+  if (secFetchSite === "same-origin") {
+    return true;
+  }
 
   const origin = request.headers.get("origin");
   if (!origin) {
@@ -53,16 +61,25 @@ function isValidSameOrigin(request: NextRequest): boolean {
     return true;
   }
 
-  const expectedHost = (
-    request.headers.get("x-forwarded-host") ||
-    request.headers.get("host") ||
+  const rawHost = (
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    request.headers.get("host")?.trim() ||
     ""
   ).toLowerCase();
 
-  if (!expectedHost) return false;
+  if (!rawHost) return false;
   try {
+    const rawProto = (
+      request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+      request.nextUrl.protocol.replace(":", "") ||
+      "https"
+    ).toLowerCase();
+    const expectedUrl = new URL(`${rawProto}://${rawHost}`);
     const parsedOrigin = new URL(origin);
-    return parsedOrigin.host.toLowerCase() === expectedHost;
+    return (
+      parsedOrigin.host.toLowerCase() === expectedUrl.host.toLowerCase() &&
+      (rawProto === "http" || parsedOrigin.protocol === `${rawProto}:`)
+    );
   } catch {
     return false;
   }
@@ -104,7 +121,14 @@ export async function middleware(request: NextRequest) {
   }
 
   if (PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + "/"))) {
-    return NextResponse.next();
+    const res = NextResponse.next();
+    if (!pathname.startsWith("/api/")) {
+      res.headers.set("Content-Security-Policy", buildPageCsp());
+    }
+    if (pathname === "/login") {
+      res.headers.set("Cache-Control", "no-store, private");
+    }
+    return res;
   }
 
   if (!user) {
@@ -132,7 +156,7 @@ export async function middleware(request: NextRequest) {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   const nonce = btoa(String.fromCharCode(...bytes));
-  const cspHeader = buildPageNonceCsp(nonce);
+  const cspHeader = buildPageCsp(nonce);
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
@@ -148,6 +172,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|icon.jpg|icon-192.png|icon-512.png|apple-touch-icon.png|logo.jpg).*)",
+    "/((?!_next/static|_next/image|favicon.ico|icon.jpg|icon-192.png|icon-512.png|apple-touch-icon.png|logo.jpg|manifest.json|sw.js).*)",
   ],
 };

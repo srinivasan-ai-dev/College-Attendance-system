@@ -8,11 +8,12 @@ import { PortalBootstrapProvider } from "@/features/shared/PortalBootstrap";
 import {
   buildAdminWorkspaceProps,
   DeanReportStreamer,
+  getSortedDepartments,
 } from "@/features/shared/PortalStreamers";
 
 export default async function DeanPage() {
   const { user, config } = await requirePageSession(["DEAN", "SUPER_ADMIN"]);
-  const departments = Array.from(new Set(Object.values(config.deptMap)));
+  const departments = getSortedDepartments(config.deptMap);
   const isSuperAdmin = user.role === "SUPER_ADMIN";
   const workspaceProps = isSuperAdmin
     ? buildAdminWorkspaceProps(user, config)

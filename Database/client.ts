@@ -5,9 +5,18 @@ function buildPoolerSafeUrl(): string | undefined {
   if (!raw) return undefined;
   try {
     const u = new URL(raw);
-    if (u.hostname.includes("-pooler")) {
+    const isPooler =
+      u.hostname.includes("-pooler") ||
+      u.port === "6543" ||
+      u.port === "6432" ||
+      u.searchParams.get("pgbouncer") === "true";
+
+    if (isPooler) {
       if (!u.searchParams.has("pgbouncer")) {
         u.searchParams.set("pgbouncer", "true");
+      }
+      if (!u.searchParams.has("connection_limit")) {
+        u.searchParams.set("connection_limit", "1");
       }
       if (!u.searchParams.has("connect_timeout")) {
         u.searchParams.set("connect_timeout", "15");
@@ -185,14 +194,18 @@ export async function getTenantConfigCached(
   return data;
 }
 
-export function invalidateTenantConfigCache(tenantId?: string): void {
+export async function invalidateTenantConfigCache(
+  tenantId?: string
+): Promise<void> {
   if (tenantId) {
     tenantConfigCache.delete(tenantId);
     if (
       process.env.UPSTASH_REDIS_REST_URL &&
       process.env.UPSTASH_REDIS_REST_TOKEN
     ) {
-      upstashCacheCmd(["DEL", `cache:tenant:${tenantId}`]).catch(() => {});
+      await upstashCacheCmd(["DEL", `cache:tenant:${tenantId}`]).catch(
+        () => {}
+      );
     }
   } else {
     tenantConfigCache.clear();
@@ -414,14 +427,16 @@ export async function getSessionAndTenantCached(
   return { sessionValid: active, config };
 }
 
-export function invalidateSessionCache(sessionId?: string): void {
+export async function invalidateSessionCache(
+  sessionId?: string
+): Promise<void> {
   if (sessionId) {
     sessionStatusCache.delete(sessionId);
     if (
       process.env.UPSTASH_REDIS_REST_URL &&
       process.env.UPSTASH_REDIS_REST_TOKEN
     ) {
-      upstashCacheCmd([
+      await upstashCacheCmd([
         "SET",
         `revoked:session:${sessionId}`,
         "1",
@@ -530,8 +545,24 @@ function buildTenantExtension(client: PrismaClient, tenantId: string) {
                 ...((safeArgs.where as Record<string, unknown>) || {}),
                 id: tenantId,
               };
-              // Block relation includes on Tenant from reading unscoped data
+              // Block relation includes/selects on Tenant from reading unscoped data
               delete safeArgs.include;
+              if (safeArgs.select && typeof safeArgs.select === "object") {
+                const sel = { ...(safeArgs.select as Record<string, unknown>) };
+                for (const rel of [
+                  "users",
+                  "departments",
+                  "students",
+                  "graduatedStudents",
+                  "lateEntries",
+                  "auditLogs",
+                  "sessions",
+                  "_count",
+                ]) {
+                  delete sel[rel];
+                }
+                safeArgs.select = sel;
+              }
               return query(safeArgs);
             }
             if (operation === "update") {
@@ -551,6 +582,7 @@ function buildTenantExtension(client: PrismaClient, tenantId: string) {
               }
               safeArgs.data = safeData;
               delete safeArgs.include;
+              delete safeArgs.select;
               return query(safeArgs);
             }
             throw new Error(

@@ -1,4 +1,4 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { OfflineSyncInput, scannerService } from "@backend/services/scanner.service";
 import { callService, parseJsonObject, requireApiAuth } from "@/lib/gateway";
 
@@ -9,6 +9,13 @@ export async function POST(request: NextRequest) {
   const parsed = await parseJsonObject(request);
   if ("error" in parsed) return parsed.error;
   const body = parsed.body;
+
+  if (!Array.isArray(body.entries)) {
+    return NextResponse.json(
+      { error: "entries must be an array" },
+      { status: 400 }
+    );
+  }
 
   return callService(
     {
@@ -23,7 +30,7 @@ export async function POST(request: NextRequest) {
       status: 200,
       data: await scannerService.syncOfflineEntries(
         auth.user.tenantId!,
-        Array.isArray(body.entries) ? (body.entries as OfflineSyncInput[]) : [],
+        body.entries as OfflineSyncInput[],
         auth.user.username
       ),
     })

@@ -91,6 +91,10 @@ export function StaffDashboardView({
   const isDefaultFiltersRef = useRef(isDefaultFilters);
   isDefaultFiltersRef.current = isDefaultFilters;
   const defaultSwrKey = `staff:${initialDepartment}:today:all:`;
+
+  useEffect(() => {
+    setSelectedDept(initialDepartment);
+  }, [initialDepartment]);
   const prevSearchRef = useRef(search);
 
   useEffect(() => {
@@ -217,7 +221,7 @@ export function StaffDashboardView({
       return () => window.clearTimeout(timer);
     }
 
-    const streamed = portalBootstrapRef.current?.staffReport;
+    const streamed = expectServerStream ? portalBootstrapRef.current?.staffReport : undefined;
     if (streamed && !streamConsumedRef.current) {
       streamConsumedRef.current = true;
       applyReport(streamed, swrKey);
@@ -257,6 +261,7 @@ export function StaffDashboardView({
   ]);
 
   useEffect(() => {
+    if (!expectServerStream) return;
     const streamed = portalBootstrap?.staffReport;
     if (!streamed) return;
     writeSwrCache(defaultSwrKey, streamed);
@@ -264,7 +269,7 @@ export function StaffDashboardView({
       streamConsumedRef.current = true;
       applyReport(streamed, defaultSwrKey);
     }
-  }, [applyReport, defaultSwrKey, portalBootstrap?.staffReport]);
+  }, [applyReport, defaultSwrKey, expectServerStream, portalBootstrap?.staffReport]);
 
   useEffect(() => {
     if (!expectServerStream || streamConsumedRef.current) return;
@@ -321,6 +326,7 @@ export function StaffDashboardView({
       "Year",
       "Late Duration",
       "Entry Mode",
+      "Repeat Count",
     ];
     const rows = entries.map((e) => [
       excelText(e.dateKey),
@@ -331,8 +337,13 @@ export function StaffDashboardView({
       formatYearLabel(e.yearOfStudy),
       formatLateDuration(e.minutesLate),
       formatEntryReason(e.entryReason),
+      e.repeatCount ?? 1,
     ]);
-    downloadCsv(`${selectedDept}_Late_Report_${todayKey}.csv`, headers, rows);
+    downloadCsv(
+      `${selectedDept}_Late_Report_${range}_${year === "all" ? "all_yr" : `yr${year}`}_${todayKey}.csv`,
+      headers,
+      rows
+    );
   };
 
   return (

@@ -8,6 +8,7 @@ import {
 } from "../../Database/client";
 import {
   getISTParts,
+  isValidCutoffTime,
   parseRegisterNumber,
   sanitizeCsvUnsafeText,
 } from "../shared/auParser";
@@ -217,6 +218,10 @@ export const adminService = {
 
     const importedCount = await db.$transaction(
       async (tx) => {
+        await tx.tenant.update({
+          where: { id: tenantId },
+          data: { name: config.collegeName },
+        });
         const currentCount = await tx.student.count();
         const existingSet = new Set<string>();
         const CHUNK_SIZE = 500;
@@ -253,6 +258,29 @@ export const adminService = {
           count += res.count;
         }
 
+        // Resolve any earlier UNREGISTERED LateEntry logs matching newly imported students
+        const validByReg = new Map<string, (typeof valid)[number]>();
+        for (const v of valid) {
+          if (!validByReg.has(v.regNo)) validByReg.set(v.regNo, v);
+        }
+        const unresolvedMatches = await tx.lateEntry.findMany({
+          where: {
+            regNo: { in: Array.from(validByReg.keys()) },
+            studentName: "UNREGISTERED",
+          },
+          select: { regNo: true },
+          distinct: ["regNo"],
+        });
+        for (const u of unresolvedMatches) {
+          const st = validByReg.get(u.regNo);
+          if (st) {
+            await tx.lateEntry.updateMany({
+              where: { regNo: st.regNo, studentName: "UNREGISTERED" },
+              data: { studentName: st.name, department: st.department },
+            });
+          }
+        }
+
         const depts = Array.from(new Set(valid.map((s) => s.department))).join(
           ", "
         );
@@ -267,6 +295,7 @@ export const adminService = {
               summary: `Imported ${count} new student(s) out of ${valid.length} submitted (${depts})`,
               importedCount: count,
               submittedCount: valid.length,
+              skippedCount: Math.max(0, valid.length - count),
             },
           },
         });
@@ -276,7 +305,11 @@ export const adminService = {
       { timeout: 20000 }
     );
 
-    return { importedCount, submittedCount: valid.length };
+    return {
+      importedCount,
+      submittedCount: valid.length,
+      skippedCount: Math.max(0, valid.length - importedCount),
+    };
   },
 
   async resolveUnregisteredStudent(
@@ -304,12 +337,20 @@ export const adminService = {
       throw new ServiceError("Invalid 12-digit Register Number", 400);
     }
 
-    const department = input.department
-      ? sanitizeCsvUnsafeText(input.department).toUpperCase() || parsed.department
-      : parsed.department;
+    const incomingDept = input.department
+      ? sanitizeCsvUnsafeText(input.department).toUpperCase()
+      : "";
+    const department =
+      !incomingDept || incomingDept.startsWith("DEPT-")
+        ? parsed.department
+        : incomingDept;
     const batchYear = parsed.batchYear;
 
     const result = await db.$transaction(async (tx) => {
+      await tx.tenant.update({
+        where: { id: tenantId },
+        data: { name: config.collegeName },
+      });
       const existing = await tx.student.findUnique({
         where: {
           tenantId_regNo_department: { tenantId, regNo, department },
@@ -485,6 +526,10 @@ export const adminService = {
 
     const restoredCount = await db.$transaction(
       async (tx) => {
+        await tx.tenant.update({
+          where: { id: tenantId },
+          data: { name: config.collegeName },
+        });
         const graduated = await tx.graduatedStudent.findMany({
           where: { batchYear },
         });
@@ -499,9 +544,10 @@ export const adminService = {
         }
 
         const CHUNK = 500;
+        let createdCount = 0;
         for (let i = 0; i < graduated.length; i += CHUNK) {
           const chunk = graduated.slice(i, i + CHUNK);
-          await tx.student.createMany({
+          const created = await tx.student.createMany({
             data: chunk.map((s) => ({
               tenantId,
               regNo: s.regNo,
@@ -511,6 +557,7 @@ export const adminService = {
             })),
             skipDuplicates: true,
           });
+          createdCount += created.count;
         }
 
         const byDept = new Map<string, string[]>();
@@ -539,13 +586,13 @@ export const adminService = {
             targetType: "Student",
             targetId: String(batchYear),
             details: {
-              summary: `Restored ${graduated.length} student(s) from ${batchYear} graduated archive back to active Student table`,
-              restoredCount: graduated.length,
+              summary: `Restored ${createdCount} student(s) from ${batchYear} graduated archive back to active Student table`,
+              restoredCount: createdCount,
             },
           },
         });
 
-        return graduated.length;
+        return createdCount;
       },
       { timeout: 25000 }
     );
@@ -594,7 +641,10 @@ export const adminService = {
         400
       );
     }
-    assertValidPasswordInput(input.password, 6);
+    assertValidPasswordInput(
+      input.password,
+      input.role === Role.SUPER_ADMIN ? 8 : 6
+    );
 
     const department =
       input.role === "STAFF" && input.department
@@ -609,6 +659,10 @@ export const adminService = {
 
     try {
       const created = await db.$transaction(async (tx) => {
+        await tx.tenant.update({
+          where: { id: tenantId },
+          data: { name: config.collegeName },
+        });
         const currentUserCount = await tx.user.count();
         if (currentUserCount >= config.maxUsers) {
           throw new ServiceError(
@@ -699,7 +753,16 @@ export const adminService = {
     assertTenantId(tenantId);
     const db = getTenantDb(tenantId);
     if (!id) throw new ServiceError("User id is required", 400);
-    assertValidPasswordInput(password, 6);
+
+    const targetMeta = await db.user.findFirst({
+      where: { id },
+      select: { role: true },
+    });
+    if (!targetMeta) throw new ServiceError("User not found", 404);
+    assertValidPasswordInput(
+      password,
+      targetMeta.role === Role.SUPER_ADMIN ? 8 : 6
+    );
 
     const passwordHash = await bcrypt.hash(password, 10);
 
@@ -741,7 +804,7 @@ export const adminService = {
         return activeSessions.map((s) => s.id);
       });
 
-      for (const sid of revokedIds) invalidateSessionCache(sid);
+      await Promise.all(revokedIds.map((sid) => invalidateSessionCache(sid)));
     } catch (err) {
       mapPrismaError(err, { notFound: "User not found" });
     }
@@ -761,9 +824,28 @@ export const adminService = {
     }
 
     try {
+      const config = await getTenantConfigCached(tenantId, { bypassCache: true });
       const revokedIds = await db.$transaction(async (tx) => {
+        if (config) {
+          await tx.tenant.update({
+            where: { id: tenantId },
+            data: { name: config.collegeName },
+          });
+        }
         const targetExisting = await tx.user.findFirst({ where: { id } });
         if (!targetExisting) throw new ServiceError("User not found", 404);
+
+        if (targetExisting.role === Role.SUPER_ADMIN) {
+          const superAdminCount = await tx.user.count({
+            where: { role: Role.SUPER_ADMIN },
+          });
+          if (superAdminCount <= 1) {
+            throw new ServiceError(
+              "Cannot delete the last Super Admin account",
+              400
+            );
+          }
+        }
 
         const activeSessions = await tx.session.findMany({
           where: { userId: id, revokedAt: null },
@@ -791,7 +873,7 @@ export const adminService = {
         return activeSessions.map((s) => s.id);
       });
 
-      for (const sid of revokedIds) invalidateSessionCache(sid);
+      await Promise.all(revokedIds.map((sid) => invalidateSessionCache(sid)));
     } catch (err) {
       mapPrismaError(err, { notFound: "User not found" });
     }
@@ -853,7 +935,7 @@ export const adminService = {
     try {
       await db.$transaction(async (tx) => {
         const target = await tx.session.findFirst({
-          where: { id: sessionId, revokedAt: null },
+          where: { id: sessionId, revokedAt: null, expiresAt: { gt: new Date() } },
           select: {
             id: true,
             deviceName: true,
@@ -882,7 +964,7 @@ export const adminService = {
         });
       });
 
-      invalidateSessionCache(sessionId);
+      await invalidateSessionCache(sessionId);
       return { ok: true };
     } catch (err) {
       mapPrismaError(err, { notFound: "Active session not found" });
@@ -932,7 +1014,7 @@ export const adminService = {
       return others.map((o) => o.id);
     });
 
-    for (const sid of revokedIds) invalidateSessionCache(sid);
+    await Promise.all(revokedIds.map((sid) => invalidateSessionCache(sid)));
     return { revokedCount: revokedIds.length };
   },
 
@@ -950,15 +1032,28 @@ export const adminService = {
     const current = await getTenantConfigCached(tenantId, { bypassCache: true });
     if (!current) throw new ServiceError("College configuration not found", 404);
 
-    const collegeName =
-      typeof input.collegeName === "string"
-        ? sanitizeCsvUnsafeText(input.collegeName) || current.collegeName
-        : current.collegeName;
-    const cutoffTime =
-      typeof input.cutoffTime === "string" &&
-      /^\d{2}:\d{2}$/.test(input.cutoffTime)
-        ? input.cutoffTime
-        : current.cutoffTime;
+    let collegeName = current.collegeName;
+    if (input.collegeName !== undefined) {
+      const cleaned = sanitizeCsvUnsafeText(String(input.collegeName));
+      if (!cleaned || cleaned.length > 120) {
+        throw new ServiceError(
+          "College Name must be 1–120 safe characters",
+          400
+        );
+      }
+      collegeName = cleaned;
+    }
+
+    let cutoffTime = current.cutoffTime;
+    if (input.cutoffTime !== undefined) {
+      if (typeof input.cutoffTime !== "string" || !isValidCutoffTime(input.cutoffTime)) {
+        throw new ServiceError(
+          "cutoffTime must be HH:MM (00:00–23:59)",
+          400
+        );
+      }
+      cutoffTime = input.cutoffTime;
+    }
 
     const validatedDeptMap =
       input.deptMapJson !== undefined
@@ -981,10 +1076,17 @@ export const adminService = {
           await tx.department.deleteMany({
             where: { code: { notIn: activeCodes } },
           });
-          // Clear conflicting names cleanly before re-upserting swapped codes
-          await tx.department.updateMany({
-            data: { isActive: true },
+          // Assign temporary unique names first so swapped code->name mappings never hit P2002
+          const existingRows = await tx.department.findMany({
+            where: { code: { in: activeCodes } },
+            select: { code: true },
           });
+          for (const row of existingRows) {
+            await tx.department.update({
+              where: { tenantId_code: { tenantId, code: row.code } },
+              data: { name: `__swap_${row.code}`, isActive: true },
+            });
+          }
           for (const [code, name] of Object.entries(validatedDeptMap)) {
             await tx.department.upsert({
               where: { tenantId_code: { tenantId, code } },
@@ -1010,7 +1112,7 @@ export const adminService = {
         return tenantRow;
       });
 
-      invalidateTenantConfigCache(tenantId);
+      await invalidateTenantConfigCache(tenantId);
 
       return {
         collegeName: updated.name,
@@ -1028,22 +1130,20 @@ export const adminService = {
     const oneYearAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
     const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
 
-    const [entryResult] = await Promise.all([
-      db.lateEntry.deleteMany({
+    const entryResult = await db.$transaction(async (tx) => {
+      const deletedEntries = await tx.lateEntry.deleteMany({
         where: { timestamp: { lt: oneYearAgo } },
-      }),
-      db.auditLog.deleteMany({
-        where: { createdAt: { lt: ninetyDaysAgo } },
-      }),
-      db.session.deleteMany({
+      });
+      await tx.session.deleteMany({
         where: {
           OR: [
             { expiresAt: { lt: new Date() } },
             { revokedAt: { lt: ninetyDaysAgo } },
           ],
         },
-      }),
-    ]);
+      });
+      return deletedEntries;
+    });
 
     await writeAudit(
       tenantId,
@@ -1051,7 +1151,7 @@ export const adminService = {
       "PURGE_OLD_RECORDS",
       "LateEntry",
       undefined,
-      `Purged ${entryResult.count} late entry record(s) older than 365 days and expired session/audit logs`,
+      `Purged ${entryResult.count} late entry record(s) older than 365 days and expired sessions`,
       { deletedCount: entryResult.count }
     );
     return { deletedCount: entryResult.count };
@@ -1080,27 +1180,36 @@ export const adminService = {
     const db = getTenantDb(tenantId);
 
     const dept = params.department?.trim().toUpperCase();
-    const batch = params.batchYear ? parseInt(params.batchYear, 10) : NaN;
+    const rawBatch = params.batchYear?.trim() || "";
+    if (rawBatch && !/^\d{4}$/.test(rawBatch)) {
+      throw new ServiceError("Batch year must be a 4-digit year", 400);
+    }
+    const batch = rawBatch ? parseInt(rawBatch, 10) : NaN;
     const dateKey = params.dateKey?.trim();
     const role = params.role?.trim().toUpperCase();
     const search = params.search?.trim();
 
-    const hasAnyFilter = Boolean(
+    const hasDeptOrBatchOrSearch = Boolean(
       (dept && dept !== "ALL") ||
         (!Number.isNaN(batch) && batch > 1999) ||
-        dateKey ||
-        (role && role !== "ALL") ||
         search
     );
+    const hasLateFilter = Boolean(
+      (dept && dept !== "ALL") || dateKey || search
+    );
 
-    const isBulkTable =
-      params.table === "Student" ||
-      params.table === "GraduatedStudent" ||
-      params.table === "LateEntry";
-
-    if (isBulkTable && !hasAnyFilter) {
+    if (
+      (params.table === "Student" || params.table === "GraduatedStudent") &&
+      !hasDeptOrBatchOrSearch
+    ) {
       throw new ServiceError(
-        "Apply at least one filter (Department, Batch Year, Date, or Search) before querying.",
+        "Apply at least one filter (Department, Batch Year, or Search) before querying.",
+        400
+      );
+    }
+    if (params.table === "LateEntry" && !hasLateFilter) {
+      throw new ServiceError(
+        "Apply at least one filter (Department, Date, or Search) before querying.",
         400
       );
     }
@@ -1446,9 +1555,9 @@ export const adminService = {
         const name = sanitizeCsvUnsafeText(
           String(payload.name || "")
         ).toUpperCase();
-        if (!/^\d{3}$/.test(code) || !name) {
+        if (!/^\d{3}$/.test(code) || !name || name.length > 24) {
           throw new ServiceError(
-            "Valid 3-digit code and non-empty department name required",
+            "Valid 3-digit code and department name (1–24 chars) required",
             400
           );
         }
@@ -1458,12 +1567,6 @@ export const adminService = {
             : parseStrictBoolean(payload.isActive);
 
         const updated = await db.$transaction(async (tx) => {
-          const row = await tx.department.update({
-            where: { tenantId_code: { tenantId, code } },
-            data: { name, isActive },
-            select: { code: true, name: true, isActive: true, createdAt: true },
-          });
-
           const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
           const currentMap = isPlainRecord(tenant?.deptMapJson)
             ? { ...(tenant!.deptMapJson as Record<string, string>) }
@@ -1472,7 +1575,20 @@ export const adminService = {
             currentMap[code] = name;
           } else {
             delete currentMap[code];
+            if (Object.keys(currentMap).length === 0) {
+              throw new ServiceError(
+                "At least one active department mapping is required",
+                400
+              );
+            }
           }
+
+          const row = await tx.department.update({
+            where: { tenantId_code: { tenantId, code } },
+            data: { name, isActive },
+            select: { code: true, name: true, isActive: true, createdAt: true },
+          });
+
           await tx.tenant.update({
             where: { id: tenantId },
             data: { deptMapJson: currentMap },
@@ -1493,7 +1609,7 @@ export const adminService = {
           return row;
         });
 
-        invalidateTenantConfigCache(tenantId);
+        await invalidateTenantConfigCache(tenantId);
         return updated;
       }
     } catch (err) {
@@ -1602,6 +1718,13 @@ export const adminService = {
       if (table === "Department") {
         const code = key.code || "";
         await db.$transaction(async (tx) => {
+          const deptCount = await tx.department.count();
+          if (deptCount <= 1) {
+            throw new ServiceError(
+              "At least one department mapping is required",
+              400
+            );
+          }
           await tx.department.delete({
             where: { tenantId_code: { tenantId, code } },
           });
@@ -1609,12 +1732,16 @@ export const adminService = {
           if (tenant && isPlainRecord(tenant.deptMapJson)) {
             const nextMap = { ...(tenant.deptMapJson as Record<string, string>) };
             delete nextMap[code];
-            if (Object.keys(nextMap).length > 0) {
-              await tx.tenant.update({
-                where: { id: tenantId },
-                data: { deptMapJson: nextMap },
-              });
+            if (Object.keys(nextMap).length === 0) {
+              throw new ServiceError(
+                "At least one department mapping is required",
+                400
+              );
             }
+            await tx.tenant.update({
+              where: { id: tenantId },
+              data: { deptMapJson: nextMap },
+            });
           }
           await tx.auditLog.create({
             data: {
@@ -1629,7 +1756,7 @@ export const adminService = {
             },
           });
         });
-        invalidateTenantConfigCache(tenantId);
+        await invalidateTenantConfigCache(tenantId);
         return { ok: true };
       }
     } catch (err) {

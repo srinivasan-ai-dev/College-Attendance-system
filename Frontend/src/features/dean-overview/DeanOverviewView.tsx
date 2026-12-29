@@ -300,7 +300,7 @@ export function DeanOverviewView({
       return;
     }
 
-    const streamed = portalBootstrapRef.current?.deanReport;
+    const streamed = expectServerStream ? portalBootstrapRef.current?.deanReport : undefined;
     if (streamed && !streamConsumedRef.current) {
       streamConsumedRef.current = true;
       applyReport(streamed, swrKey);
@@ -330,6 +330,7 @@ export function DeanOverviewView({
   ]);
 
   useEffect(() => {
+    if (!expectServerStream) return;
     const streamed = portalBootstrap?.deanReport;
     if (!streamed) return;
     writeSwrCache("dean:today:all:all:recent:0", streamed);
@@ -337,7 +338,11 @@ export function DeanOverviewView({
       streamConsumedRef.current = true;
       applyReport(streamed, "dean:today:all:all:recent:0");
     }
-  }, [applyReport, portalBootstrap?.deanReport]);
+  }, [applyReport, expectServerStream, portalBootstrap?.deanReport]);
+
+  useEffect(() => {
+    setActiveTrendKey(null);
+  }, [range, department, year, sortBy, unregisteredOnly, chartMetric]);
 
   useEffect(() => {
     if (!expectServerStream || streamConsumedRef.current) return;
@@ -445,12 +450,22 @@ export function DeanOverviewView({
           });
           setResolvingEntry(null);
           setResolveName("");
+          try {
+            if (typeof BroadcastChannel !== "undefined") {
+              const ch = new BroadcastChannel("gatepass_attendance_sync");
+              ch.postMessage({ type: "updated", at: Date.now() });
+              ch.close();
+            }
+          } catch {
+            // Ignore BroadcastChannel errors
+          }
           flashStatus(
             `Added ${target.regNo} (${name}) to Student DB & resolved records.`
           );
           await fetchReport(false);
         } catch (err) {
           if (err instanceof ApiFetchError && err.redirected) return;
+          setResolvingEntry(null);
           setErrorMsg(
             err instanceof Error
               ? err.message
@@ -487,7 +502,15 @@ export function DeanOverviewView({
       formatEntryReason(e.entryReason),
       e.repeatCount ?? 1,
     ]);
-    downloadCsv(`College_Master_Late_Report_${todayKey}.csv`, headers, rows);
+    const filterTag = [
+      range,
+      department === "all" ? "all_dept" : department,
+      year === "all" ? "all_yr" : `yr${year}`,
+      unregisteredOnly ? "unreg" : "",
+    ]
+      .filter(Boolean)
+      .join("_");
+    downloadCsv(`College_Master_Late_Report_${filterTag}_${todayKey}.csv`, headers, rows);
   };
 
   const deptEntries = useMemo(
@@ -635,8 +658,8 @@ export function DeanOverviewView({
 
   const chartGeometry = useMemo(() => {
     const W = 600;
-    const H = 176;
-    const padL = 36;
+    const H = 180;
+    const padL = 42;
     const padR = 14;
     const padT = 18;
     const padB = 26;
@@ -811,7 +834,7 @@ export function DeanOverviewView({
                       setDepartment((prev) => (prev === dept ? "all" : dept))
                     }
                     className={`group block w-full text-left transition-opacity ${
-                      dimmed ? "opacity-45 hover:opacity-80" : "opacity-100"
+                      dimmed ? "opacity-65 hover:opacity-90" : "opacity-100"
                     }`}
                   >
                     <div className="mb-1 flex items-center justify-between text-xs">
@@ -938,31 +961,46 @@ export function DeanOverviewView({
 
                 {/* Horizontal Gridlines & Y-Axis Ticks */}
                 {[
-                  { y: chartGeometry.padT, label: chartMetric === "count" ? String(chartGeometry.maxVal) : `${chartGeometry.maxVal}m` },
                   {
-                    y: chartGeometry.padT + chartGeometry.plotH / 2,
+                    y: chartGeometry.padT,
                     label:
                       chartMetric === "count"
-                        ? String(chartGeometry.midVal)
-                        : `${chartGeometry.midVal}m`,
+                        ? String(chartGeometry.maxVal)
+                        : `${chartGeometry.maxVal}m`,
                   },
-                  { y: chartGeometry.bottomY, label: chartMetric === "count" ? "0" : "0m" },
-                ].map((tick, idx) => (
+                  ...(chartGeometry.maxVal >= 2 &&
+                  chartGeometry.midVal > 0 &&
+                  chartGeometry.midVal < chartGeometry.maxVal
+                    ? [
+                        {
+                          y: chartGeometry.padT + chartGeometry.plotH / 2,
+                          label:
+                            chartMetric === "count"
+                              ? String(chartGeometry.midVal)
+                              : `${chartGeometry.midVal}m`,
+                        },
+                      ]
+                    : []),
+                  {
+                    y: chartGeometry.bottomY,
+                    label: chartMetric === "count" ? "0" : "0m",
+                  },
+                ].map((tick, idx, arr) => (
                   <g key={idx}>
                     <line
                       x1={chartGeometry.padL}
                       y1={tick.y}
                       x2={chartGeometry.W - chartGeometry.padR}
                       y2={tick.y}
-                      stroke={idx === 2 ? "#E5E7EB" : "#F1F5F9"}
-                      strokeDasharray={idx === 2 ? undefined : "3 3"}
+                      stroke={idx === arr.length - 1 ? "#E5E7EB" : "#F1F5F9"}
+                      strokeDasharray={idx === arr.length - 1 ? undefined : "3 3"}
                       strokeWidth="1"
                     />
                     <text
                       x={chartGeometry.padL - 8}
-                      y={tick.y + 3.5}
+                      y={tick.y + 4}
                       textAnchor="end"
-                      className="fill-[#52525B] font-mono text-[10px]"
+                      className="fill-[#52525B] font-mono text-[11px]"
                     >
                       {tick.label}
                     </text>
@@ -1130,6 +1168,9 @@ export function DeanOverviewView({
             className="bw-input h-9 px-2.5 text-xs font-medium"
           >
             <option value="all">All Departments</option>
+            {department !== "all" && !departments.includes(department) && (
+              <option value={department}>{department}</option>
+            )}
             {departments.map((d) => (
               <option key={d} value={d}>
                 {d}
@@ -1285,10 +1326,11 @@ export function DeanOverviewView({
                         <button
                           type="button"
                           onClick={() => requestDeleteEntry(entry)}
-                          className="text-red-500 hover:text-red-700"
+                          className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-red-500 hover:bg-red-50 hover:text-red-700"
                           title="Delete record"
+                          aria-label={`Delete late entry for ${entry.regNo}`}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </td>
                     </tr>

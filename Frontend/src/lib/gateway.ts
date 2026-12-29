@@ -28,10 +28,12 @@ const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 const circuitDownUntil = new Map<string, number>();
 
 export function extractClientIp(request: NextRequest): string {
-  const vercelIp = request.headers.get("x-vercel-forwarded-for");
-  if (vercelIp) {
-    const first = vercelIp.split(",")[0]?.trim();
-    if (first) return first;
+  if (process.env.VERCEL === "1") {
+    const vercelIp = request.headers.get("x-vercel-forwarded-for");
+    if (vercelIp) {
+      const first = vercelIp.split(",")[0]?.trim();
+      if (first) return first;
+    }
   }
   const realIp = request.headers.get("x-real-ip")?.trim();
   if (realIp) return realIp;
@@ -283,7 +285,17 @@ export async function callService<T>(
       });
 
       const text = await res.text();
-      const data = text ? JSON.parse(text) : {};
+      let data: unknown = {};
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          return NextResponse.json(
+            { error: "Upstream service returned invalid response" },
+            { status: 502, headers: { "Cache-Control": "no-store, private" } }
+          );
+        }
+      }
       return NextResponse.json(data, {
         status: res.status,
         headers: { "Cache-Control": "no-store, private" },

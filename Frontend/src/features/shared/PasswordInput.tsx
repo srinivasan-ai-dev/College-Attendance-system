@@ -47,7 +47,7 @@ export function PasswordInput({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={`${className} ${leftIcon ? "pl-9" : "px-3"} pr-10`}
+        className={`${className} ${leftIcon ? "pl-9" : "pl-3"} pr-10`}
       />
       <button
         type="button"

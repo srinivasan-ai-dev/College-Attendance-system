@@ -60,6 +60,7 @@ export async function POST(request: NextRequest) {
     const useExternalAuth =
       Boolean(SERVICE_URLS.auth) || process.env.USE_MICROSERVICES === "true";
 
+    let upstreamHandled = false;
     if (useExternalAuth) {
       const authUrl = SERVICE_URLS.auth || "http://127.0.0.1:4001";
       const headers: Record<string, string> = {
@@ -85,14 +86,8 @@ export async function POST(request: NextRequest) {
           signal: AbortSignal.timeout(5000),
         });
         const data = await upstream.json();
+        upstreamHandled = true;
         if (!upstream.ok) {
-          if (
-            upstream.status === 401 ||
-            upstream.status === 403 ||
-            upstream.status === 400
-          ) {
-            await recordFailedLogin(ip, acctKey);
-          }
           return NextResponse.json(data, {
             status: upstream.status,
             headers: { "Cache-Control": "no-store" },
@@ -108,12 +103,7 @@ export async function POST(request: NextRequest) {
             { userAgent, ipAddress: ip }
           );
         } catch (err) {
-          if (
-            err instanceof ServiceError &&
-            (err.statusCode === 401 ||
-              err.statusCode === 403 ||
-              err.statusCode === 400)
-          ) {
+          if (err instanceof ServiceError && err.statusCode === 401) {
             await recordFailedLogin(ip, acctKey);
           }
           throw err;
@@ -126,24 +116,21 @@ export async function POST(request: NextRequest) {
           ipAddress: ip,
         });
       } catch (err) {
-        if (
-          err instanceof ServiceError &&
-          (err.statusCode === 401 ||
-            err.statusCode === 403 ||
-            err.statusCode === 400)
-        ) {
+        if (err instanceof ServiceError && err.statusCode === 401) {
           await recordFailedLogin(ip, acctKey);
         }
         throw err;
       }
     }
 
-    await clearLoginRateLimit(ip, acctKey);
+    if (!upstreamHandled) {
+      await clearLoginRateLimit(ip, acctKey);
+    }
 
-    const isHttps =
-      process.env.NODE_ENV === "production" ||
-      request.nextUrl.protocol === "https:" ||
-      request.headers.get("x-forwarded-proto") === "https";
+    const proto =
+      request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+      request.nextUrl.protocol.replace(":", "");
+    const isHttps = proto === "https";
 
     const response = NextResponse.json(
       {
@@ -169,6 +156,7 @@ export async function POST(request: NextRequest) {
         { status: err.statusCode, headers: { "Cache-Control": "no-store" } }
       );
     }
+    console.error("[auth/login] Unexpected error:", err);
     return NextResponse.json(
       { error: "Authentication failed" },
       { status: 500, headers: { "Cache-Control": "no-store" } }

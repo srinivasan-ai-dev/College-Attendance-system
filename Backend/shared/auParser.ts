@@ -38,14 +38,25 @@ export function sanitizeCsvUnsafeText(raw: string): string {
 }
 
 function decodeBase64(b64: string): string {
-  let normalized = b64.trim().replace(/-/g, "+").replace(/_/g, "/");
-  while (normalized.length % 4 !== 0) {
-    normalized += "=";
+  const normalized = b64
+    .trim()
+    .replace(/ /g, "+")
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  if (!normalized || normalized.length % 4 === 1) {
+    throw new Error("Invalid base64 payload");
+  }
+  const padded =
+    normalized.length % 4 === 0
+      ? normalized
+      : normalized + "=".repeat(4 - (normalized.length % 4));
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(padded)) {
+    throw new Error("Invalid base64 characters");
   }
   if (typeof window !== "undefined" && typeof window.atob === "function") {
-    return window.atob(normalized);
+    return window.atob(padded);
   }
-  return Buffer.from(normalized, "base64").toString("utf-8");
+  return Buffer.from(padded, "base64").toString("utf-8");
 }
 
 export function extractRegNoFromQR(qrText: string): {
@@ -75,7 +86,13 @@ export function extractRegNoFromQR(qrText: string): {
       return { valid: false, error: "Not a valid Anna University ID QR" };
     }
 
-    const qrParam = url.searchParams.get("QR") || url.searchParams.get("qr");
+    let qrParam: string | null = null;
+    for (const [k, v] of url.searchParams.entries()) {
+      if (k.toLowerCase() === "qr" && v) {
+        qrParam = v;
+        break;
+      }
+    }
     if (!qrParam) {
       return { valid: false, error: "Not a valid Anna University ID QR" };
     }
@@ -181,15 +198,21 @@ export function parseRegisterNumber(
   };
 }
 
+export function isValidCutoffTime(value: string): boolean {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
 export function calculateMinutesLate(
   scanDate: Date,
   cutoffTime: string = "09:00"
 ): number {
-  const safeCutoff = /^\d{2}:\d{2}$/.test(cutoffTime) ? cutoffTime : "09:00";
+  const safeCutoff = isValidCutoffTime(cutoffTime) ? cutoffTime : "09:00";
   const { hour, minute } = getISTParts(scanDate);
   const [cutoffHStr, cutoffMStr] = safeCutoff.split(":");
-  const cutoffH = Math.min(23, Math.max(0, parseInt(cutoffHStr || "9", 10) || 9));
-  const cutoffM = Math.min(59, Math.max(0, parseInt(cutoffMStr || "0", 10) || 0));
+  const parsedH = Number.parseInt(cutoffHStr, 10);
+  const parsedM = Number.parseInt(cutoffMStr, 10);
+  const cutoffH = Number.isNaN(parsedH) ? 9 : Math.min(23, Math.max(0, parsedH));
+  const cutoffM = Number.isNaN(parsedM) ? 0 : Math.min(59, Math.max(0, parsedM));
 
   return Math.max(0, hour * 60 + minute - (cutoffH * 60 + cutoffM));
 }
@@ -211,10 +234,12 @@ export function formatYearLabel(year: number): string {
 }
 
 export function formatCutoffDisplay(cutoffTime: string): string {
-  const safeCutoff = /^\d{2}:\d{2}$/.test(cutoffTime) ? cutoffTime : "09:00";
+  const safeCutoff = isValidCutoffTime(cutoffTime) ? cutoffTime : "09:00";
   const [hStr, mStr] = safeCutoff.split(":");
-  const h = Math.min(23, Math.max(0, parseInt(hStr || "9", 10) || 9));
-  const m = Math.min(59, Math.max(0, parseInt(mStr || "0", 10) || 0));
+  const parsedH = Number.parseInt(hStr, 10);
+  const parsedM = Number.parseInt(mStr, 10);
+  const h = Number.isNaN(parsedH) ? 9 : Math.min(23, Math.max(0, parsedH));
+  const m = Number.isNaN(parsedM) ? 0 : Math.min(59, Math.max(0, parsedM));
   const period = h >= 12 ? "PM" : "AM";
   const displayH = h % 12 === 0 ? 12 : h % 12;
   return `${String(displayH).padStart(2, "0")}:${String(m).padStart(

@@ -141,7 +141,14 @@ export async function verifyAuthToken(token: string): Promise<AuthUser | null> {
       tenantSlug,
       sessionId: payload.sessionId,
     };
-  } catch {
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      err.message.includes("CRITICAL SECURITY ERROR")
+    ) {
+      console.error(err.message);
+      throw err;
+    }
     return null;
   }
 }
@@ -180,7 +187,11 @@ export function isRoleAllowedOnPage(role: UserRole, pathname: string): boolean {
 }
 
 export function isRoleAllowedOnApi(role: UserRole, pathname: string): boolean {
-  if (pathname === "/api/auth/logout" || pathname === "/api/auth/password") {
+  if (
+    pathname === "/api/auth/logout" ||
+    pathname === "/api/auth/password" ||
+    pathname === "/api/health"
+  ) {
     return true;
   }
   if (pathname === "/api/ceo" || pathname.startsWith("/api/ceo/")) {
@@ -201,7 +212,7 @@ export function isRoleAllowedOnApi(role: UserRole, pathname: string): boolean {
       role === "SUPER_ADMIN"
     );
   }
-  return true;
+  return false;
 }
 
 export function hasRole(user: AuthUser | null, allowed?: UserRole[]): boolean {

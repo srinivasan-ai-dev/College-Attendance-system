@@ -1,4 +1,4 @@
-import { getTenantDb } from "../../Database/client";
+import { getTenantConfigCached, getTenantDb } from "../../Database/client";
 import { getISTParts, sanitizeCsvUnsafeText } from "../shared/auParser";
 import type { AuthUser } from "../shared/authMiddleware";
 import { ServiceError } from "../shared/httpServer";
@@ -15,8 +15,7 @@ export interface ReportFilters {
 
 const MAX_REPORT_ROWS = 2500;
 
-function getStartDateKey(range: string): string {
-  const now = new Date();
+function getStartDateKey(range: string, now: Date): string {
   if (range === "7d") {
     return getISTParts(new Date(now.getTime() - 6 * 86400000)).dateKey;
   }
@@ -38,10 +37,12 @@ export const analyticsService = {
     const tenantId = requireTenantId(user);
     const db = getTenantDb(tenantId);
 
+    const now = new Date();
     const range = filters.range || "today";
     const yearFilter = filters.year || "all";
-    const startDateKey = getStartDateKey(range);
-    const todayDateKey = getISTParts().dateKey;
+    const startDateKey = getStartDateKey(range, now);
+    const todayDateKey = getISTParts(now).dateKey;
+    const search = (filters.search || "").trim();
 
     const dateFilter =
       range === "today" || user.role === "SECURITY"
@@ -53,6 +54,10 @@ export const analyticsService = {
       department?: string;
       yearOfStudy?: number;
       studentName?: string;
+      OR?: Array<
+        | { regNo: { contains: string; mode: "insensitive" } }
+        | { studentName: { contains: string; mode: "insensitive" } }
+      >;
     } = {
       dateKey: dateFilter,
     };
@@ -79,13 +84,21 @@ export const analyticsService = {
       where.studentName = "UNREGISTERED";
     }
 
+    if (search) {
+      where.OR = [
+        { regNo: { contains: search, mode: "insensitive" } },
+        { studentName: { contains: search, mode: "insensitive" } },
+      ];
+    }
+
     const deptGroupWhere = {
       dateKey: dateFilter,
       ...(where.yearOfStudy ? { yearOfStudy: where.yearOfStudy } : {}),
       ...(filters.unregisteredOnly ? { studentName: "UNREGISTERED" } : {}),
+      ...(where.OR ? { OR: where.OR } : {}),
     };
 
-    const [rawEntries, deptGrouped, regNoGrouped] = await Promise.all([
+    const [rawEntries, deptGrouped, agg, regNoGroupedRange] = await Promise.all([
       db.lateEntry.findMany({
         where,
         orderBy: { timestamp: "desc" },
@@ -98,24 +111,53 @@ export const analyticsService = {
             _count: { id: true },
           })
         : Promise.resolve([]),
-      db.lateEntry.groupBy({
-        by: ["regNo"],
+      db.lateEntry.aggregate({
         where,
         _count: { id: true },
+        _avg: { minutesLate: true },
       }),
+      range === "today" || user.role === "SECURITY"
+        ? Promise.resolve([])
+        : db.lateEntry.groupBy({
+            by: ["regNo"],
+            where,
+            _count: { id: true },
+          }),
     ]);
-
-    const repeatCounts = new Map<string, number>();
-    for (const g of regNoGrouped) {
-      repeatCounts.set(g.regNo, g._count.id);
-    }
 
     const truncated = rawEntries.length > MAX_REPORT_ROWS;
     const boundedEntries = truncated
       ? rawEntries.slice(0, MAX_REPORT_ROWS)
       : rawEntries;
 
-    let enriched = boundedEntries.map((e) => ({
+    const repeatCounts = new Map<string, number>();
+    let repeatOffenders = 0;
+
+    if (range === "today" && user.role !== "SECURITY") {
+      const todayRegNos = Array.from(new Set(boundedEntries.map((e) => e.regNo)));
+      if (todayRegNos.length > 0) {
+        const start30dKey = getStartDateKey("30d", now);
+        const monthlyGroups = await db.lateEntry.groupBy({
+          by: ["regNo"],
+          where: {
+            dateKey: { gte: start30dKey, lte: todayDateKey },
+            regNo: { in: todayRegNos },
+          },
+          _count: { id: true },
+        });
+        for (const g of monthlyGroups) {
+          repeatCounts.set(g.regNo, g._count.id);
+          if (g._count.id >= 3) repeatOffenders += 1;
+        }
+      }
+    } else {
+      for (const g of regNoGroupedRange) {
+        repeatCounts.set(g.regNo, g._count.id);
+        if (g._count.id >= 3) repeatOffenders += 1;
+      }
+    }
+
+    const enriched = boundedEntries.map((e) => ({
       id: e.id,
       regNo: e.regNo,
       studentName: e.studentName,
@@ -129,15 +171,6 @@ export const analyticsService = {
       repeatCount: repeatCounts.get(e.regNo) || 1,
     }));
 
-    const search = (filters.search || "").trim().toLowerCase();
-    if (search) {
-      enriched = enriched.filter(
-        (e) =>
-          e.studentName.toLowerCase().includes(search) ||
-          e.regNo.toLowerCase().includes(search)
-      );
-    }
-
     if (filters.sort === "repeats") {
       enriched.sort(
         (a, b) =>
@@ -146,15 +179,10 @@ export const analyticsService = {
       );
     }
 
-    const totalEntries = enriched.length;
-    const repeatOffenderSet = new Set(
-      enriched.filter((e) => e.repeatCount >= 3).map((e) => e.regNo)
-    );
+    const totalEntries = agg._count.id;
     const avgMinutesLate =
-      totalEntries > 0
-        ? Math.round(
-            enriched.reduce((sum, e) => sum + e.minutesLate, 0) / totalEntries
-          )
+      totalEntries > 0 && agg._avg.minutesLate !== null
+        ? Math.round(agg._avg.minutesLate)
         : 0;
 
     const deptCounts: Record<string, number> = {};
@@ -166,7 +194,7 @@ export const analyticsService = {
       entries: enriched,
       kpis: {
         totalEntries,
-        repeatOffenders: repeatOffenderSet.size,
+        repeatOffenders,
         avgMinutesLate,
       },
       deptCounts,
@@ -184,9 +212,14 @@ export const analyticsService = {
       minutesLate?: number;
     }
   ) {
+    if (actor.role !== "SUPER_ADMIN") {
+      throw new ServiceError("Forbidden", 403);
+    }
     const tenantId = requireTenantId(actor);
     const db = getTenantDb(tenantId);
     if (!input.id) throw new ServiceError("Entry id is required", 400);
+
+    const config = await getTenantConfigCached(tenantId, { bypassCache: true });
 
     const data: {
       studentName?: string;
@@ -206,6 +239,9 @@ export const analyticsService = {
       const cleaned = sanitizeCsvUnsafeText(input.department).toUpperCase();
       if (!cleaned) {
         throw new ServiceError("Department cannot be empty", 400);
+      }
+      if (config && !Object.values(config.deptMap).includes(cleaned) && !cleaned.startsWith("DEPT-")) {
+        throw new ServiceError(`Unknown department '${cleaned}'`, 400);
       }
       data.department = cleaned;
     }
@@ -255,6 +291,12 @@ export const analyticsService = {
             details: JSON.parse(
               JSON.stringify({
                 summary: `Edited late entry for ${row.regNo} (${row.studentName}) on ${row.dateKey}`,
+                before: {
+                  studentName: existing.studentName,
+                  department: existing.department,
+                  yearOfStudy: existing.yearOfStudy,
+                  minutesLate: existing.minutesLate,
+                },
                 ...data,
               })
             ),
@@ -281,6 +323,9 @@ export const analyticsService = {
   },
 
   async deleteEntry(actor: AuthUser, id: string) {
+    if (actor.role !== "SUPER_ADMIN" && actor.role !== "DEAN") {
+      throw new ServiceError("Forbidden", 403);
+    }
     const tenantId = requireTenantId(actor);
     const db = getTenantDb(tenantId);
     if (!id) throw new ServiceError("Entry id is required", 400);
@@ -302,6 +347,12 @@ export const analyticsService = {
               summary: `Deleted late entry for ${deleted.regNo} (${deleted.studentName}) on ${deleted.dateKey}`,
               regNo: deleted.regNo,
               studentName: deleted.studentName,
+              department: deleted.department,
+              yearOfStudy: deleted.yearOfStudy,
+              minutesLate: deleted.minutesLate,
+              entryReason: deleted.entryReason,
+              timestamp: deleted.timestamp.toISOString(),
+              recordedBy: deleted.recordedBy,
               dateKey: deleted.dateKey,
             },
           },

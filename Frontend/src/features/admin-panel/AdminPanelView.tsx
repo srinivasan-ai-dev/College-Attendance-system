@@ -292,7 +292,20 @@ export function AdminPanelView({
     }
   }
   const deptOptions = Array.from(new Set(Object.values(activeDeptMap)));
+  const deptOptionsKey = deptOptions.join("|");
   const hasDean = users.some((u) => u.role === "DEAN");
+
+  useEffect(() => {
+    if (deptOptions.length > 0 && !deptOptions.includes(newDept)) {
+      setNewDept(deptOptions[0]);
+    }
+  }, [deptOptionsKey, newDept, deptOptions]);
+
+  useEffect(() => {
+    if (hasDean && newRole === "DEAN") {
+      setNewRole("SECURITY");
+    }
+  }, [hasDean, newRole]);
 
   const showBanner = useCallback((type: "success" | "error", text: string) => {
     if (!mountedRef.current) return;
@@ -380,7 +393,7 @@ export function AdminPanelView({
       applyOverview(cached, false);
     }
 
-    const streamed = portalBootstrapRef.current?.adminOverview;
+    const streamed = expectServerStream ? portalBootstrapRef.current?.adminOverview : undefined;
     if (streamed && !streamConsumedRef.current) {
       streamConsumedRef.current = true;
       applyOverview(streamed, true);
@@ -401,12 +414,13 @@ export function AdminPanelView({
   }, [applyOverview, expectServerStream, initialOverview, loadPanelData]);
 
   useEffect(() => {
+    if (!expectServerStream) return;
     const streamed = portalBootstrap?.adminOverview;
     if (!streamed || streamConsumedRef.current) return;
     streamConsumedRef.current = true;
     applyOverview(streamed);
     setPanelRefreshing(false);
-  }, [applyOverview, portalBootstrap?.adminOverview]);
+  }, [applyOverview, expectServerStream, portalBootstrap?.adminOverview]);
 
   useEffect(() => {
     if (!expectServerStream || streamConsumedRef.current) return;
@@ -439,57 +453,99 @@ export function AdminPanelView({
   }, [loadPanelData]);
 
   // Tab 1: Excel Paste & CSV
-  const handleParseExcelPaste = () => {
+  const handleParseExcelPaste = async () => {
     const lines = excelPasteText
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
 
+    const knownDepts = new Set(
+      Object.values(activeDeptMap).map((d) => d.trim().toUpperCase())
+    );
+    const Papa = lines.some((l) => l.includes('"') || l.includes(","))
+      ? (await import("papaparse")).default
+      : null;
+
     const mapped: ParsedStudentRow[] = [];
     const seenKeys = new Set<string>();
+    let invalidCount = 0;
+    let dupCount = 0;
+    let unmappedDeptCount = 0;
 
     for (const line of lines) {
       let regNo = "";
       let name = "";
 
       if (line.includes("\t") || line.includes(",")) {
-        const delim = line.includes("\t") ? "\t" : ",";
-        const cells = line
-          .split(delim)
-          .map((c) => c.trim())
-          .filter(Boolean);
+        let cells: string[];
+        if (line.includes("\t")) {
+          cells = line
+            .split("\t")
+            .map((c) => c.trim())
+            .filter(Boolean);
+        } else if (Papa) {
+          const parsedLine = Papa.parse<string[]>(line, { header: false });
+          cells = (parsedLine.data?.[0] || [])
+            .map((c) => String(c || "").trim())
+            .filter(Boolean);
+        } else {
+          cells = line
+            .split(",")
+            .map((c) => c.trim())
+            .filter(Boolean);
+        }
 
         const regIdx = cells.findIndex((c) => /^\d{12}$/.test(c));
-        if (regIdx === -1) continue;
+        if (regIdx === -1) {
+          invalidCount += 1;
+          continue;
+        }
         regNo = cells[regIdx];
 
         const otherCells = cells
           .filter((_, idx) => idx !== regIdx)
           .filter(
             (c) =>
-              !/^\d{1,5}$/.test(c) &&
-              !/^(s\.?\s*no|sl\.?\s*no|sno|name|student\s*name|reg(?:ister)?\s*no)$/i.test(
+              !/^\d{1,6}$/.test(c) &&
+              !knownDepts.has(c.toUpperCase()) &&
+              !/^(s\.?\s*no|sl\.?\s*no|sno|name|student\s*name|reg(?:ister)?\s*no|dept|department)$/i.test(
                 c
               )
           );
         name = otherCells[0] || "";
       } else {
-        const match12 = line.match(/(\d{12})/);
-        if (!match12) continue;
+        const match12 = line.match(/\b(\d{12})\b/);
+        if (!match12) {
+          invalidCount += 1;
+          continue;
+        }
         regNo = match12[1];
         name = line
           .replace(match12[1], "")
-          .replace(/^\d{1,4}[\s.)/-]+/, "")
+          .replace(/^[\d\s.)/-]+/, "")
+          .replace(/[\s./-]+$/, "")
           .trim();
       }
 
-      if (!name) continue;
+      if (!name) {
+        invalidCount += 1;
+        continue;
+      }
       const parsed = parseRegisterNumber(regNo, activeDeptMap);
-      if (!parsed) continue;
+      if (!parsed) {
+        invalidCount += 1;
+        continue;
+      }
 
       const dedupKey = `${regNo}:${parsed.department}`;
-      if (seenKeys.has(dedupKey)) continue;
+      if (seenKeys.has(dedupKey)) {
+        dupCount += 1;
+        continue;
+      }
       seenKeys.add(dedupKey);
+      if (parsed.department.startsWith("DEPT-")) {
+        unmappedDeptCount += 1;
+      }
 
       mapped.push({
         regNo,
@@ -508,13 +564,23 @@ export function AdminPanelView({
     }
 
     setParsedRows(mapped);
-    showBanner(
-      "success",
-      `Parsed ${mapped.length} unique student row(s). Review preview and click Import.`
-    );
+    const notes: string[] = [`Parsed ${mapped.length} valid student row(s)`];
+    if (invalidCount > 0) notes.push(`${invalidCount} invalid skipped`);
+    if (dupCount > 0) notes.push(`${dupCount} duplicates skipped`);
+    if (unmappedDeptCount > 0) {
+      notes.push(`${unmappedDeptCount} unmapped dept code(s) — verify Settings`);
+    }
+    showBanner("success", `${notes.join(" · ")}. Review preview and click Import.`);
   };
 
   const handleCsvFile = async (file: File) => {
+    if (/\.(xlsx|xls)$/i.test(file.name)) {
+      showBanner(
+        "error",
+        "Excel binary (.xlsx/.xls) cannot be uploaded directly. Save as CSV (.csv) or copy & paste cells into the paste box."
+      );
+      return;
+    }
     const Papa = (await import("papaparse")).default;
     Papa.parse<Record<string, string>>(file, {
       header: true,
@@ -522,6 +588,9 @@ export function AdminPanelView({
       complete: (results) => {
         const mapped: ParsedStudentRow[] = [];
         const seenKeys = new Set<string>();
+        let invalidCount = 0;
+        let dupCount = 0;
+        let unmappedDeptCount = 0;
 
         for (const rawRow of results.data) {
           const normalized: Record<string, string> = {};
@@ -549,13 +618,23 @@ export function AdminPanelView({
             "student",
           ]);
 
-          if (!/^\d{12}$/.test(regNo) || !name) continue;
+          if (!/^\d{12}$/.test(regNo) || !name) {
+            invalidCount += 1;
+            continue;
+          }
           const parsed = parseRegisterNumber(regNo, activeDeptMap);
-          if (!parsed) continue;
+          if (!parsed) {
+            invalidCount += 1;
+            continue;
+          }
 
           const dedupKey = `${regNo}:${parsed.department}`;
-          if (seenKeys.has(dedupKey)) continue;
+          if (seenKeys.has(dedupKey)) {
+            dupCount += 1;
+            continue;
+          }
           seenKeys.add(dedupKey);
+          if (parsed.department.startsWith("DEPT-")) unmappedDeptCount += 1;
 
           mapped.push({
             regNo,
@@ -566,17 +645,64 @@ export function AdminPanelView({
         }
 
         if (mapped.length === 0) {
-          showBanner(
-            "error",
-            "No valid rows found. Ensure CSV has Name and 12-digit Reg No columns."
-          );
+          // Headerless CSV fallback: treat rows as positional columns
+          Papa.parse<string[]>(file, {
+            header: false,
+            skipEmptyLines: true,
+            complete: (rawRes) => {
+              const knownDepts = new Set(
+                Object.values(activeDeptMap).map((d) => d.trim().toUpperCase())
+              );
+              const fallbackMapped: ParsedStudentRow[] = [];
+              const fallbackSeen = new Set<string>();
+              for (const rowCells of rawRes.data) {
+                const cells = rowCells.map((c) => String(c || "").trim()).filter(Boolean);
+                const regIdx = cells.findIndex((c) => /^\d{12}$/.test(c));
+                if (regIdx === -1) continue;
+                const regNo = cells[regIdx];
+                const name =
+                  cells.find(
+                    (c, idx) =>
+                      idx !== regIdx &&
+                      !/^\d{1,6}$/.test(c) &&
+                      !knownDepts.has(c.toUpperCase())
+                  ) || "";
+                if (!name) continue;
+                const parsed = parseRegisterNumber(regNo, activeDeptMap);
+                if (!parsed) continue;
+                const k = `${regNo}:${parsed.department}`;
+                if (fallbackSeen.has(k)) continue;
+                fallbackSeen.add(k);
+                fallbackMapped.push({
+                  regNo,
+                  name: name.toUpperCase(),
+                  department: parsed.department,
+                  batchYear: parsed.batchYear,
+                });
+              }
+              if (fallbackMapped.length === 0) {
+                showBanner(
+                  "error",
+                  "No valid rows found. Ensure CSV has Name and 12-digit Reg No columns."
+                );
+                return;
+              }
+              setParsedRows(fallbackMapped);
+              showBanner(
+                "success",
+                `Parsed ${fallbackMapped.length} student row(s) from headerless CSV.`
+              );
+            },
+            error: () => showBanner("error", "Failed to parse CSV file."),
+          });
           return;
         }
         setParsedRows(mapped);
-        showBanner(
-          "success",
-          `Parsed ${mapped.length} unique CSV student row(s).`
-        );
+        const notes = [`Parsed ${mapped.length} unique CSV row(s)`];
+        if (invalidCount > 0) notes.push(`${invalidCount} skipped`);
+        if (dupCount > 0) notes.push(`${dupCount} duplicate(s)`);
+        if (unmappedDeptCount > 0) notes.push(`${unmappedDeptCount} unmapped dept(s)`);
+        showBanner("success", notes.join(" · ") + ".");
       },
       error: () => showBanner("error", "Failed to parse CSV file."),
     });
@@ -593,12 +719,14 @@ export function AdminPanelView({
         const CHUNK = 500;
         let totalImported = 0;
         let totalSkipped = 0;
+        let committedOffset = 0;
         setImportProgress({ done: 0, total: rowsSnapshot.length });
         try {
           for (let offset = 0; offset < rowsSnapshot.length; offset += CHUNK) {
             const chunk = rowsSnapshot.slice(offset, offset + CHUNK);
             const data = await apiFetch<{
               importedCount?: number;
+              submittedCount?: number;
               skippedCount?: number;
             }>("/api/admin/students", {
               method: "POST",
@@ -606,28 +734,43 @@ export function AdminPanelView({
               body: JSON.stringify({ students: chunk }),
               timeoutMs: 25000,
             });
-            totalImported += data.importedCount ?? 0;
-            totalSkipped += data.skippedCount ?? 0;
+            const chunkImported = data.importedCount ?? 0;
+            const chunkSkipped =
+              data.skippedCount ?? Math.max(0, (data.submittedCount ?? chunk.length) - chunkImported);
+            totalImported += chunkImported;
+            totalSkipped += chunkSkipped;
+            committedOffset = offset + chunk.length;
             if (mountedRef.current) {
               setImportProgress({
-                done: Math.min(rowsSnapshot.length, offset + chunk.length),
+                done: Math.min(rowsSnapshot.length, committedOffset),
                 total: rowsSnapshot.length,
               });
             }
           }
           showBanner(
             "success",
-            `Imported ${totalImported} new students (${totalSkipped} duplicates skipped).`
+            `Imported ${totalImported} new student(s) (${totalSkipped} duplicates skipped).`
           );
           setParsedRows([]);
           setExcelPasteText("");
           await loadPanelData(true);
         } catch (err) {
           if (err instanceof ApiFetchError && err.redirected) return;
-          showBanner(
-            "error",
-            err instanceof Error ? err.message : "Bulk import failed."
-          );
+          if (committedOffset > 0) {
+            setParsedRows(rowsSnapshot.slice(committedOffset));
+            void loadPanelData(true);
+            showBanner(
+              "error",
+              `Imported ${totalImported} rows before error at row ${committedOffset + 1}: ${
+                err instanceof Error ? err.message : "Bulk import failed."
+              }`
+            );
+          } else {
+            showBanner(
+              "error",
+              err instanceof Error ? err.message : "Bulk import failed."
+            );
+          }
         } finally {
           if (mountedRef.current) setImportProgress(null);
         }
@@ -639,10 +782,24 @@ export function AdminPanelView({
   const requestCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
     const uname = newUsername.trim();
+    if (uname.length < 2 || uname.length > 64) {
+      showBanner("error", "Username must be 2–64 characters.");
+      return;
+    }
+    const minPwdLen = newRole === "SUPER_ADMIN" ? 8 : 6;
+    if (!newPassword.trim() || newPassword.length < minPwdLen) {
+      showBanner(
+        "error",
+        `Password must be at least ${minPwdLen} non-whitespace characters for ${newRole}.`
+      );
+      return;
+    }
+    const roleSnapshot = newRole;
+    const deptSnapshot = newRole === "STAFF" ? newDept : null;
     setConfirmState({
       title: "Confirm Account Creation",
-      description: `Create ${newRole} account "${uname}"${
-        newRole === "STAFF" ? ` for ${newDept} department` : ""
+      description: `Create ${roleSnapshot} account "${uname}"${
+        roleSnapshot === "STAFF" ? ` for ${deptSnapshot} department` : ""
       }?`,
       confirmLabel: "Create Account",
       onConfirm: async () => {
@@ -653,14 +810,17 @@ export function AdminPanelView({
             body: JSON.stringify({
               username: uname,
               password: newPassword,
-              role: newRole,
-              department: newRole === "STAFF" ? newDept : null,
+              role: roleSnapshot,
+              department: deptSnapshot,
             }),
             timeoutMs: 12000,
           });
           showBanner("success", `User "${data.user.username}" created.`);
           setNewUsername("");
           setNewPassword("");
+          if (roleSnapshot === "DEAN") {
+            setNewRole("SECURITY");
+          }
           await loadPanelData(true);
         } catch (err) {
           if (err instanceof ApiFetchError && err.redirected) return;
@@ -674,8 +834,12 @@ export function AdminPanelView({
   };
 
   const requestResetPassword = (u: UserRow) => {
-    if (!resetPasswordVal.trim() || resetPasswordVal.length < 6) {
-      showBanner("error", "Password must be at least 6 characters.");
+    const minPwdLen = u.role === "SUPER_ADMIN" ? 8 : 6;
+    if (!resetPasswordVal.trim() || resetPasswordVal.length < minPwdLen) {
+      showBanner(
+        "error",
+        `Password must be at least ${minPwdLen} characters for ${u.role}.`
+      );
       return;
     }
     const nextPwd = resetPasswordVal;
@@ -883,6 +1047,7 @@ export function AdminPanelView({
     setDbBatch(nextBatch);
     setDbDateKey(nextDate);
     setDbRole(nextRole);
+    setDbSearch("");
 
     if (
       nextTable === "AuditLog" ||
@@ -897,23 +1062,61 @@ export function AdminPanelView({
         batchYear: nextBatch,
         dateKey: nextDate,
         role: nextRole,
-        search: dbSearch,
+        search: "",
       });
     }
   };
 
   const requestDbSaveEdit = (row: Record<string, unknown>) => {
+    const maxBatchYear = getISTParts().year + 1;
     if (dbTable === "Student") {
-      const batchNum = Number(dbEditDraft.batchYear ?? row.batchYear);
-      if (!Number.isInteger(batchNum) || batchNum < 2000 || batchNum > 2100) {
-        showBanner("error", "Batch Year must be an integer between 2000 and 2100.");
+      const cleanName = String(dbEditDraft.name ?? row.name ?? "").trim();
+      if (!cleanName) {
+        showBanner("error", "Student name cannot be empty.");
+        return;
+      }
+      const rawBatch = String(dbEditDraft.batchYear ?? row.batchYear ?? "").trim();
+      const batchNum = Number(rawBatch);
+      if (
+        !rawBatch ||
+        !Number.isInteger(batchNum) ||
+        batchNum < 2000 ||
+        batchNum > maxBatchYear
+      ) {
+        showBanner(
+          "error",
+          `Batch Year must be an integer between 2000 and ${maxBatchYear}.`
+        );
         return;
       }
     }
     if (dbTable === "LateEntry") {
-      const minsNum = Number(dbEditDraft.minutesLate ?? row.minutesLate);
-      if (!Number.isInteger(minsNum) || minsNum < 0 || minsNum > 1440) {
-        showBanner("error", "Minutes Late must be an integer between 0 and 1440.");
+      const cleanStudent = String(
+        dbEditDraft.studentName ?? row.studentName ?? ""
+      ).trim();
+      const cleanDept = String(
+        dbEditDraft.department ?? row.department ?? ""
+      ).trim();
+      if (!cleanStudent || !cleanDept) {
+        showBanner("error", "Student Name and Department cannot be empty.");
+        return;
+      }
+      const rawMins = String(
+        dbEditDraft.minutesLate ?? row.minutesLate ?? ""
+      ).trim();
+      const minsNum = Number(rawMins);
+      if (!rawMins || !Number.isInteger(minsNum) || minsNum < 0 || minsNum > 1440) {
+        showBanner(
+          "error",
+          "Minutes Late must be an integer between 0 and 1440."
+        );
+        return;
+      }
+    }
+    if (dbTable === "Department") {
+      const cleanDept = String(dbEditDraft.name ?? row.name ?? "").trim();
+      if (!cleanDept || cleanDept.length > 24) {
+        showBanner("error", "Department name must be 1–24 characters.");
         return;
       }
     }
@@ -1011,20 +1214,48 @@ export function AdminPanelView({
   const requestSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
     const seenCodes = new Set<string>();
+    const seenNames = new Set<string>();
     const mapToSave: Record<string, string> = {};
-    for (const row of deptRows) {
+    const pendingCode = newCodeInput.trim();
+    const pendingName = newDeptNameInput.trim().toUpperCase();
+    const rowsToProcess = [...deptRows];
+
+    if (pendingCode || pendingName) {
+      if (!/^\d{3}$/.test(pendingCode) || !pendingName) {
+        showBanner(
+          "error",
+          "Finish or clear the pending Department Code & Name inputs before saving."
+        );
+        return;
+      }
+      rowsToProcess.push({
+        uid: nextDeptUid(),
+        code: pendingCode,
+        name: pendingName,
+      });
+    }
+
+    for (const row of rowsToProcess) {
       const code = row.code.trim();
       const name = row.name.trim().toUpperCase();
       if (!code && !name) continue;
-      if (!/^\d{3}$/.test(code) || !name) {
-        showBanner("error", "All department rows must have a 3-digit code and name.");
+      if (!/^\d{3}$/.test(code) || !name || name.length > 24) {
+        showBanner(
+          "error",
+          "All department rows must have a 3-digit code and 1–24 char name."
+        );
         return;
       }
       if (seenCodes.has(code)) {
         showBanner("error", `Duplicate department code "${code}" found.`);
         return;
       }
+      if (seenNames.has(name)) {
+        showBanner("error", `Duplicate department name "${name}" found.`);
+        return;
+      }
       seenCodes.add(code);
+      seenNames.add(name);
       mapToSave[code] = name;
     }
 
@@ -1034,7 +1265,12 @@ export function AdminPanelView({
     }
 
     const cleanName = collegeName.trim();
+    if (!cleanName || cleanName.length > 120) {
+      showBanner("error", "College Name must be 1–120 characters.");
+      return;
+    }
     const cleanCutoff = cutoffTime;
+    const includedPending = Boolean(pendingCode && pendingName);
     setConfirmState({
       title: "Confirm College Settings Update",
       description: `Save cutoff time (${cleanCutoff}), college name ("${cleanName}"), and ${
@@ -1054,11 +1290,27 @@ export function AdminPanelView({
             timeoutMs: 12000,
           });
           settingsDirtyRef.current = false;
+          if (includedPending) {
+            setDeptRows(rowsToProcess);
+            setNewCodeInput("");
+            setNewDeptNameInput("");
+          }
           onSettingsChangeRef.current?.({
             collegeName: cleanName,
             cutoffTime: cleanCutoff,
             deptMap: mapToSave,
           });
+          const cached = readSwrCache<AdminOverviewData>("admin:overview");
+          if (cached) {
+            writeSwrCache("admin:overview", {
+              ...cached,
+              settings: {
+                collegeName: cleanName,
+                cutoffTime: cleanCutoff,
+                deptMap: mapToSave,
+              },
+            });
+          }
           showBanner("success", "College settings & department codes saved.");
           await loadPanelData(true);
         } catch (err) {
@@ -1227,7 +1479,7 @@ export function AdminPanelView({
         </div>
       )}
 
-      <div className="bw-card grid w-full grid-cols-2 gap-1 p-1 sm:inline-flex sm:w-auto">
+      <div className="bw-card flex w-full flex-wrap gap-1 p-1 sm:inline-flex sm:w-auto">
         {[
           { id: "students" as const, icon: Upload, label: "Student Upload" },
           { id: "users" as const, icon: Users, label: "Staff & Users" },
@@ -1438,10 +1690,14 @@ export function AdminPanelView({
               </label>
               <PasswordInput
                 required
-                minLength={6}
+                minLength={newRole === "SUPER_ADMIN" ? 8 : 6}
                 value={newPassword}
                 onChange={setNewPassword}
-                placeholder="Minimum 6 characters"
+                placeholder={
+                  newRole === "SUPER_ADMIN"
+                    ? "Minimum 8 characters"
+                    : "Minimum 6 characters"
+                }
               />
             </div>
 
@@ -1523,9 +1779,17 @@ export function AdminPanelView({
                       </td>
                       <td className="px-4 py-3 text-right">
                         {resetUserId === u.id ? (
-                          <div className="inline-flex items-center gap-1.5">
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              requestResetPassword(u);
+                            }}
+                            className="inline-flex items-center gap-1.5"
+                          >
                             <div className="w-36">
                               <PasswordInput
+                                required
+                                minLength={u.role === "SUPER_ADMIN" ? 8 : 6}
                                 value={resetPasswordVal}
                                 onChange={setResetPasswordVal}
                                 placeholder="New password"
@@ -1533,8 +1797,7 @@ export function AdminPanelView({
                               />
                             </div>
                             <button
-                              type="button"
-                              onClick={() => requestResetPassword(u)}
+                              type="submit"
                               className="btn-black h-8 px-2.5 text-xs"
                             >
                               Save
@@ -1546,7 +1809,7 @@ export function AdminPanelView({
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
-                          </div>
+                          </form>
                         ) : (
                           <div className="inline-flex items-center gap-2">
                             <button
@@ -1908,7 +2171,8 @@ export function AdminPanelView({
                               col === "createdAt" ||
                               col === "updatedAt" ||
                               col === "expiresAt" ||
-                              col === "lastSeenAt";
+                              col === "lastSeenAt" ||
+                              col === "graduatedAt";
 
                             return (
                               <td
@@ -1926,7 +2190,7 @@ export function AdminPanelView({
                                           [col]: e.target.value,
                                         }))
                                       }
-                                      className="bw-input h-7 w-full px-2 text-xs"
+                                      className="bw-input h-7 min-w-[90px] w-full px-2 text-xs"
                                     >
                                       <option value="true">true</option>
                                       <option value="false">false</option>
@@ -1955,7 +2219,7 @@ export function AdminPanelView({
                                           [col]: e.target.value,
                                         }))
                                       }
-                                      className="bw-input h-7 w-full px-2 text-xs"
+                                      className="bw-input h-7 min-w-[110px] w-full px-2 text-xs"
                                     />
                                   )
                                 ) : col === "minutesLate" &&
@@ -2172,13 +2436,13 @@ export function AdminPanelView({
                       value={newDeptNameInput}
                       onChange={(e) => setNewDeptNameInput(e.target.value)}
                       placeholder="Dept (EEE)"
-                      className="bw-input col-span-6 h-8 bg-white px-2.5 text-xs uppercase"
+                      className="bw-input col-span-5 h-8 bg-white px-2.5 text-xs uppercase"
                     />
-                    <div className="col-span-2 flex justify-end">
+                    <div className="col-span-3 flex justify-end">
                       <button
                         type="button"
                         onClick={handleAddDeptRow}
-                        className="btn-white inline-flex h-8 items-center gap-1 px-2.5 text-xs"
+                        className="btn-white inline-flex h-8 shrink-0 items-center gap-1 px-2.5 text-xs"
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span>Add</span>
@@ -2231,7 +2495,7 @@ export function AdminPanelView({
                         <button
                           type="button"
                           onClick={() => requestArchiveBatch(b)}
-                          className="btn-white h-8 px-3 text-xs"
+                          className="btn-white min-h-8 h-auto shrink-0 px-3 py-1.5 text-xs"
                         >
                           Mark Passed Out
                         </button>
@@ -2295,7 +2559,7 @@ export function AdminPanelView({
           <div className="bw-card overflow-hidden">
             <div className="border-b border-[#E5E7EB] px-4 py-3">
               <h2 className="text-sm font-semibold text-[#09090B]">
-                Audit Trail (Clear Activity Log)
+                Audit Trail (Latest 50 Activity Events)
               </h2>
             </div>
             <div className="overflow-x-auto">

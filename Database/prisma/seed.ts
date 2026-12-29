@@ -1,5 +1,6 @@
 import { PrismaClient, Role } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { applyHardeningConstraints } from "./harden-constraints";
 import { ensurePartitionedStudentTable } from "./partitionStudents";
 
 const prisma = new PrismaClient();
@@ -79,6 +80,7 @@ const REAL_STUDENTS: Array<[string, string]> = [
 
 async function main() {
   await ensurePartitionedStudentTable(prisma);
+  await applyHardeningConstraints(prisma);
 
   const defaultSlug = "au-tirunelveli";
   const tenant = await prisma.tenant.upsert({

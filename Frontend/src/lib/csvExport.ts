@@ -40,7 +40,7 @@ function escapeCsvCell(
   let str = String(value).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
 
   // Neutralize CSV/DDE formula injection prefixes (=, +, -, @, leading tab/CR)
-  if (/^[\s\t\r]*[=+\-@]/.test(str)) {
+  if (/^[\s\t\r]*[=+\-@]/.test(str) || /^[\t\r]/.test(str)) {
     str = `'${str}`;
   }
 
@@ -56,8 +56,12 @@ function escapeCsvCell(
 }
 
 export function sanitizeCsvFilename(raw: string): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/_+/g, "_");
-  return cleaned.endsWith(".csv") ? cleaned : `${cleaned}.csv`;
+  const cleaned = raw
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^\.+/, "");
+  const safeBase = cleaned || "export";
+  return safeBase.endsWith(".csv") ? safeBase : `${safeBase}.csv`;
 }
 
 export function downloadCsv(
@@ -82,5 +86,5 @@ export function downloadCsv(
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
 }

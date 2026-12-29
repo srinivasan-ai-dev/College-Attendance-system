@@ -1,4 +1,4 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { adminService, DbTableName } from "@backend/services/admin.service";
 import { callService, parseJsonObject, requireApiAuth } from "@/lib/gateway";
 
@@ -70,10 +70,19 @@ export async function DELETE(request: NextRequest) {
   const parsed = await parseJsonObject(request);
   if ("error" in parsed) return parsed.error;
   const body = parsed.body;
-  const key =
-    body.key && typeof body.key === "object" && !Array.isArray(body.key)
-      ? (body.key as Record<string, string>)
-      : {};
+  if (!body.key || typeof body.key !== "object" || Array.isArray(body.key)) {
+    return NextResponse.json({ error: "Invalid delete key" }, { status: 400 });
+  }
+  const key: Record<string, string> = {};
+  for (const [k, v] of Object.entries(body.key as Record<string, unknown>)) {
+    if (typeof v !== "string" || !v.trim()) {
+      return NextResponse.json(
+        { error: `Invalid string key field '${k}'` },
+        { status: 400 }
+      );
+    }
+    key[k] = v;
+  }
   return callService(
     {
       service: "admin",

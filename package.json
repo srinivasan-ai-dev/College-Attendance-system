@@ -12,6 +12,7 @@
     "build": "prisma generate --schema=Database/prisma/schema.prisma && next build Frontend",
     "start": "next start Frontend",
     "lint": "next lint Frontend",
+    "postinstall": "prisma generate --schema=Database/prisma/schema.prisma",
     "db:push": "prisma db push --schema=Database/prisma/schema.prisma",
     "db:seed": "tsx Database/prisma/seed.ts"
   },

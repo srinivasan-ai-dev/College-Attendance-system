@@ -9,6 +9,8 @@ const PUBLIC_ASSETS = [
   "/apple-touch-icon.png",
 ];
 
+const OFFLINE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Offline — GatePass AU</title><style>body{font-family:system-ui,sans-serif;background:#fafafa;color:#09090b;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}.card{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:24px;max-width:360px}h1{font-size:16px;margin:0 0 8px}p{font-size:13px;color:#3f3f46;margin:0 0 16px}button{background:#09090b;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:13px;font-weight:500;cursor:pointer}</style></head><body><div class="card"><h1>You are offline</h1><p>Reconnect to the internet to sign in or load this page.</p><button onclick="location.reload()">Retry</button></div></body></html>`;
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
@@ -60,11 +62,8 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Immutable hashed JS/CSS bundles + public icons: cache-first with safe network update
-  if (
-    url.pathname.startsWith("/_next/static/") ||
-    PUBLIC_ASSETS.includes(url.pathname)
-  ) {
+  // Immutable hashed JS/CSS bundles: cache-first
+  if (url.pathname.startsWith("/_next/static/")) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
@@ -84,12 +83,34 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Public brand icons & manifest: stale-while-revalidate
+  if (PUBLIC_ASSETS.includes(url.pathname)) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        const networkFetch = fetch(request)
+          .then((response) => {
+            if (response.ok && !response.redirected) {
+              const copy = response.clone();
+              caches
+                .open(STATIC_CACHE)
+                .then((cache) => cache.put(request, copy))
+                .catch(() => {});
+            }
+            return response;
+          })
+          .catch(() => cached);
+        return cached || networkFetch;
+      })
+    );
+    return;
+  }
+
   // Navigation documents only
   if (request.mode === "navigate" || request.destination === "document") {
+    const isScanEligible = url.pathname === "/scan" || url.pathname === "/";
     event.respondWith(
       fetch(request)
-        .then((response) => {
-          // Only cache /scan HTML shell cleanly when authenticated & not redirected
+        .then(async (response) => {
           if (
             url.pathname === "/scan" &&
             response.ok &&
@@ -101,24 +122,28 @@ self.addEventListener("fetch", (event) => {
               .open(SCANNER_SHELL_CACHE)
               .then((cache) => cache.put("/scan", copy))
               .catch(() => {});
+            return response;
+          }
+          if (response.status >= 500 && isScanEligible) {
+            const cachedScan = await caches
+              .open(SCANNER_SHELL_CACHE)
+              .then((c) => c.match("/scan"));
+            if (cachedScan) return cachedScan;
           }
           return response;
         })
         .catch(async () => {
-          if (url.pathname === "/scan") {
+          if (isScanEligible) {
             const cachedScan = await caches
               .open(SCANNER_SHELL_CACHE)
               .then((c) => c.match("/scan"));
             if (cachedScan) return cachedScan;
           }
 
-          return new Response(
-            `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Offline — GatePass AU</title><style>body{font-family:system-ui,sans-serif;background:#fafafa;color:#09090b;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}.card{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:24px;max-width:360px}h1{font-size:16px;margin:0 0 8px}p{font-size:13px;color:#3f3f46;margin:0 0 16px}button{background:#09090b;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:13px;font-weight:500;cursor:pointer}</style></head><body><div class="card"><h1>You are offline</h1><p>Reconnect to the internet to sign in or load this page.</p><button onclick="location.reload()">Retry</button></div></body></html>`,
-            {
-              status: 503,
-              headers: { "Content-Type": "text/html; charset=utf-8" },
-            }
-          );
+          return new Response(OFFLINE_HTML, {
+            status: 503,
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          });
         })
     );
   }

@@ -10,7 +10,9 @@ const memoryStore = new Map<string, RateEntry>();
 
 const LOGIN_WINDOW_SECONDS = 15 * 60;
 const MAX_ACCOUNT_ATTEMPTS = 8;
-const MAX_IP_ATTEMPTS = 30;
+const MAX_IP_ACCT_ATTEMPTS = 8;
+// High campus NAT Wi-Fi burst ceiling across all college accounts (never cleared by single logins)
+const MAX_IP_BURST_ATTEMPTS = 250;
 
 function pruneMemoryStore(now: number): void {
   if (memoryStore.size < MAX_MEMORY_ENTRIES) return;
@@ -203,14 +205,26 @@ export async function clearRateLimit(bucketKey: string): Promise<void> {
 }
 
 /**
- * Dual-bucket brute-force check: per-IP global ceiling + per-target-account limit.
+ * Multi-bucket brute-force check:
+ * 1) High per-IP anti-DDoS burst cap (safe for shared campus NAT Wi-Fi)
+ * 2) Per-(IP + target account) lockout (8 attempts)
+ * 3) Per-target-account global lockout (8 attempts)
  */
 export async function checkLoginRateLimit(
   ip: string,
   accountKey: string
 ): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
-  const [ipCheck, acctCheck] = await Promise.all([
-    checkFixedWindowLimit(`login:ip:${ip}`, MAX_IP_ATTEMPTS, LOGIN_WINDOW_SECONDS),
+  const [ipBurstCheck, ipAcctCheck, acctCheck] = await Promise.all([
+    checkFixedWindowLimit(
+      `login:ip:${ip}`,
+      MAX_IP_BURST_ATTEMPTS,
+      LOGIN_WINDOW_SECONDS
+    ),
+    checkFixedWindowLimit(
+      `login:ip-acct:${ip}:${accountKey}`,
+      MAX_IP_ACCT_ATTEMPTS,
+      LOGIN_WINDOW_SECONDS
+    ),
     checkFixedWindowLimit(
       `login:acct:${accountKey}`,
       MAX_ACCOUNT_ATTEMPTS,
@@ -218,7 +232,8 @@ export async function checkLoginRateLimit(
     ),
   ]);
 
-  if (!ipCheck.allowed) return ipCheck;
+  if (!ipBurstCheck.allowed) return ipBurstCheck;
+  if (!ipAcctCheck.allowed) return ipAcctCheck;
   if (!acctCheck.allowed) return acctCheck;
   return { allowed: true, retryAfterSeconds: 0 };
 }
@@ -229,6 +244,7 @@ export async function recordFailedLogin(
 ): Promise<void> {
   await Promise.all([
     recordRateHit(`login:ip:${ip}`, LOGIN_WINDOW_SECONDS),
+    recordRateHit(`login:ip-acct:${ip}:${accountKey}`, LOGIN_WINDOW_SECONDS),
     recordRateHit(`login:acct:${accountKey}`, LOGIN_WINDOW_SECONDS),
   ]);
 }
@@ -237,8 +253,9 @@ export async function clearLoginRateLimit(
   ip: string,
   accountKey: string
 ): Promise<void> {
+  // Never clear the shared IP burst bucket on single login
   await Promise.all([
-    clearRateLimit(`login:ip:${ip}`),
+    clearRateLimit(`login:ip-acct:${ip}:${accountKey}`),
     clearRateLimit(`login:acct:${accountKey}`),
   ]);
 }

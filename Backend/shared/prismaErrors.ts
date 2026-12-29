@@ -24,6 +24,15 @@ export function mapPrismaError(
     if (err.code === "P2003") {
       throw new ServiceError("Invalid referenced record", 400);
     }
+    if (err.code === "P2004") {
+      throw new ServiceError("Database validation constraint rejected input", 400);
+    }
+    if (err.code === "P2034") {
+      throw new ServiceError(
+        "Concurrent update conflict, please retry.",
+        409
+      );
+    }
   }
 
   throw err;

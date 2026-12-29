@@ -7,13 +7,14 @@ import { AdminWorkspace } from "@/features/admin-panel/AdminWorkspace";
 import { PortalBootstrapProvider } from "@/features/shared/PortalBootstrap";
 import {
   buildAdminWorkspaceProps,
+  getSortedDepartments,
   StaffReportStreamer,
 } from "@/features/shared/PortalStreamers";
 import { StaffDashboardView } from "@/features/staff-dashboard/StaffDashboardView";
 
 export default async function DashboardPage() {
   const { user, config } = await requirePageSession(["STAFF", "SUPER_ADMIN"]);
-  const departments = Array.from(new Set(Object.values(config.deptMap)));
+  const departments = getSortedDepartments(config.deptMap);
 
   if (user.role === "STAFF" && !user.department) {
     redirect("/login");
