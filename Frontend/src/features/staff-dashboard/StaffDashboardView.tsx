@@ -263,7 +263,7 @@ export function StaffDashboardView({
           );
         }
       } finally {
-        if (mountedRef.current && !silent) {
+        if (mountedRef.current && reportAbortRef.current === controller) {
           setLoading(false);
         }
       }
@@ -637,69 +637,69 @@ export function StaffDashboardView({
       </div>
 
       {errorMsg && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/15 px-4 py-2.5 text-xs font-medium text-rose-200 backdrop-blur-md">
+        <div className="rounded-xl border border-rose-400/35 bg-rose-400/15 px-4 py-2.5 text-xs font-medium text-rose-200 backdrop-blur-md">
           {errorMsg}
         </div>
       )}
 
       {/* Top Glass KPI Cards */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-        <div className="bw-card p-4 flex flex-col justify-between">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 p-4 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <span className="text-xs font-medium text-[#94A3B8]">
+              <span className="text-xs font-medium text-[#CBD5E1]">
                 Total Late Entries
               </span>
               <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#F8FAFC]">
                 {kpis.totalEntries}
               </p>
             </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-blue-500/25 bg-blue-500/15 text-blue-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-400/30 bg-sky-400/15 text-[#38BDF8]">
               <Users className="h-4 w-4" />
             </div>
           </div>
-          <MiniSparkline values={sparklineSeries.counts} color="#3B82F6" />
+          <MiniSparkline values={sparklineSeries.counts} color="#38BDF8" />
         </div>
 
-        <div className="bw-card p-4 flex flex-col justify-between">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 p-4 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <span className="text-xs font-medium text-[#94A3B8]">
+              <span className="text-xs font-medium text-[#CBD5E1]">
                 Repeat Offenders (&ge; 3x)
               </span>
               <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#F8FAFC]">
                 {kpis.repeatOffenders}
               </p>
             </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-500/25 bg-violet-500/15 text-violet-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-400/30 bg-violet-400/15 text-[#A78BFA]">
               <AlertCircle className="h-4 w-4" />
             </div>
           </div>
-          <MiniSparkline values={sparklineSeries.repeats} color="#8B5CF6" />
+          <MiniSparkline values={sparklineSeries.repeats} color="#A78BFA" />
         </div>
 
-        <div className="bw-card p-4 flex flex-col justify-between">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 p-4 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <span className="text-xs font-medium text-[#94A3B8]">
+              <span className="text-xs font-medium text-[#CBD5E1]">
                 Average Late Duration
               </span>
               <p className="mt-1.5 font-mono text-xl sm:text-2xl font-bold tracking-tight text-[#F8FAFC]">
                 {formatLateDuration(kpis.avgMinutesLate)}
               </p>
             </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/15 text-emerald-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-400/30 bg-emerald-400/15 text-[#34D399]">
               <Clock className="h-4 w-4" />
             </div>
           </div>
-          <MiniSparkline values={sparklineSeries.avgMinutes} color="#10B981" />
+          <MiniSparkline values={sparklineSeries.avgMinutes} color="#34D399" />
         </div>
       </div>
 
       {/* Filter Toolbar */}
-      <div className="bw-card flex flex-col gap-3 p-3.5 md:flex-row md:items-center md:justify-between">
+      <div className="bw-card border-white/[0.12] bg-[#121B33]/85 flex flex-col gap-3 p-3.5 md:flex-row md:items-center md:justify-between">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex rounded-lg border border-white/[0.09] bg-[#0A0F1E]/80 p-1">
+          <div className="inline-flex rounded-lg border border-white/[0.13] bg-[#182442]/70 p-1">
             {(
               [
                 ["today", "Today"],
@@ -714,7 +714,7 @@ export function StaffDashboardView({
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
                   range === key
                     ? "bg-[#7C3AED] text-white shadow-sm"
-                    : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                    : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                 }`}
               >
                 {label}
@@ -777,15 +777,15 @@ export function StaffDashboardView({
       </div>
 
       {truncated && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/15 px-4 py-2 text-xs font-medium text-amber-200 backdrop-blur-md">
+        <div className="rounded-xl border border-amber-400/35 bg-amber-400/15 px-4 py-2 text-xs font-medium text-amber-200 backdrop-blur-md">
           Showing the latest 2,500 records. Narrow the date range or search filter to see older entries.
         </div>
       )}
 
       {/* Attendance Data Table */}
-      <div className="bw-card overflow-hidden">
+      <div className="bw-card border-white/[0.12] bg-[#121B33]/85 overflow-hidden">
         {isGrouped && !loading && groupedStudents.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0A0F1E]/75 px-4 py-2 text-[11px] text-[#94A3B8]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.12] bg-[#182442]/70 px-4 py-2 text-[11px] text-[#CBD5E1]">
             <span>
               <strong className="font-semibold text-[#F8FAFC]">
                 {groupedStudents.length}
@@ -800,7 +800,7 @@ export function StaffDashboardView({
           {isGrouped ? (
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
+                <tr className="border-b border-white/[0.13] bg-[#182442]/70 text-[#CBD5E1]">
                   <th className="px-4 py-3 font-medium">Register No</th>
                   <th className="px-4 py-3 font-medium">Student Name</th>
                   <th className="px-4 py-3 font-medium">Year</th>
@@ -811,7 +811,7 @@ export function StaffDashboardView({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.06]">
+              <tbody className="divide-y divide-white/[0.08]">
                 {loading ? (
                   <tr>
                     <td
@@ -840,8 +840,8 @@ export function StaffDashboardView({
                       <Fragment key={group.key}>
                         <tr
                           onClick={() => toggleExpand(group.key)}
-                          className={`cursor-pointer transition-colors hover:bg-white/[0.04] ${
-                            isExpanded ? "bg-white/[0.05]" : ""
+                          className={`cursor-pointer transition-colors hover:bg-white/[0.06] ${
+                            isExpanded ? "bg-white/[0.06]" : ""
                           }`}
                         >
                           <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#F8FAFC]">
@@ -856,7 +856,7 @@ export function StaffDashboardView({
                               className="inline-flex items-center gap-2 text-left"
                             >
                               {isExpanded ? (
-                                <ChevronDown className="h-3.5 w-3.5 text-[#8B5CF6]" />
+                                <ChevronDown className="h-3.5 w-3.5 text-[#A78BFA]" />
                               ) : (
                                 <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8]" />
                               )}
@@ -866,14 +866,14 @@ export function StaffDashboardView({
                           <td className="px-4 py-3 font-medium text-[#F8FAFC]">
                             <div className="flex flex-wrap items-center gap-1.5">
                               {group.studentName === "UNREGISTERED" ? (
-                                <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold text-amber-300">
+                                <span className="rounded border border-amber-400/35 bg-amber-400/15 px-1.5 py-0.5 text-xs font-semibold text-[#FBBF24]">
                                   UNREGISTERED
                                 </span>
                               ) : (
                                 <span>{group.studentName}</span>
                               )}
                               {manualCount > 0 && (
-                                <span className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
+                                <span className="rounded border border-white/[0.14] bg-[#182442]/70 px-1.5 py-0.5 text-[11px] font-medium text-[#E2E8F0]">
                                   {manualCount} Manual
                                 </span>
                               )}
@@ -886,8 +886,8 @@ export function StaffDashboardView({
                             <span
                               className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
                                 group.daysLate >= 3
-                                  ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
-                                  : "border-white/[0.1] bg-white/[0.05] text-[#CBD5E1]"
+                                  ? "border-amber-400/35 bg-amber-400/15 text-[#FBBF24]"
+                                  : "border-white/[0.14] bg-[#182442]/70 text-[#CBD5E1]"
                               }`}
                             >
                               <span className="font-mono font-semibold">
@@ -931,7 +931,7 @@ export function StaffDashboardView({
           ) : (
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
+                <tr className="border-b border-white/[0.13] bg-[#182442]/70 text-[#CBD5E1]">
                   <th className="px-4 py-3 font-medium">Date &amp; Time</th>
                   <th className="px-4 py-3 font-medium">Register No</th>
                   <th className="px-4 py-3 font-medium">Student Name</th>
@@ -941,7 +941,7 @@ export function StaffDashboardView({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.06]">
+              <tbody className="divide-y divide-white/[0.08]">
                 {loading ? (
                   <tr>
                     <td
@@ -964,7 +964,7 @@ export function StaffDashboardView({
                   entries.map((entry) => (
                     <tr
                       key={entry.id}
-                      className="transition-colors hover:bg-white/[0.04]"
+                      className="transition-colors hover:bg-white/[0.06]"
                     >
                       <td className="whitespace-nowrap px-4 py-3 font-mono text-[#94A3B8]">
                         {entry.dateKey} ·{" "}
@@ -976,19 +976,19 @@ export function StaffDashboardView({
                       <td className="px-4 py-3 font-medium text-[#F8FAFC]">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {entry.studentName === "UNREGISTERED" ? (
-                            <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold text-amber-300">
+                            <span className="rounded border border-amber-400/35 bg-amber-400/15 px-1.5 py-0.5 text-xs font-semibold text-[#FBBF24]">
                               UNREGISTERED
                             </span>
                           ) : (
                             <span>{entry.studentName}</span>
                           )}
                           {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
-                            <span className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
+                            <span className="rounded border border-white/[0.14] bg-[#182442]/70 px-1.5 py-0.5 text-[11px] font-medium text-[#E2E8F0]">
                               {formatEntryReason(entry.entryReason)}
                             </span>
                           )}
                           {(entry.repeatCount ?? 0) >= 3 && (
-                            <span className="rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                            <span className="rounded-full border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-[#FBBF24]">
                               {entry.repeatCount}x
                             </span>
                           )}

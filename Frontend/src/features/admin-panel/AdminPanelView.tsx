@@ -1434,14 +1434,14 @@ export function AdminPanelView({
   const roleBadgeClass = (role: UserRole) => {
     switch (role) {
       case "SUPER_ADMIN":
-        return "border-[#8B5CF6]/35 bg-[#8B5CF6]/15 text-[#C4B5FD]";
+        return "border-[#A78BFA]/40 bg-[#A78BFA]/15 text-[#C4B5FD]";
       case "DEAN":
-        return "border-[#3B82F6]/35 bg-[#3B82F6]/15 text-[#93C5FD]";
+        return "border-[#38BDF8]/40 bg-[#38BDF8]/15 text-[#7DD3FC]";
       case "STAFF":
-        return "border-[#06B6D4]/35 bg-[#06B6D4]/15 text-[#67E8F9]";
+        return "border-[#22D3EE]/40 bg-[#22D3EE]/15 text-[#67E8F9]";
       case "SECURITY":
       default:
-        return "border-amber-500/35 bg-amber-500/15 text-amber-300";
+        return "border-[#FBBF24]/40 bg-[#FBBF24]/15 text-[#FDE68A]";
     }
   };
 
@@ -1469,8 +1469,8 @@ export function AdminPanelView({
             <span className="hidden sm:inline">Refresh</span>
           </button>
           {studentCount !== null && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#06B6D4]/30 bg-[#06B6D4]/15 px-3 py-1 text-xs font-mono font-medium text-[#67E8F9]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#06B6D4]" />
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#22D3EE]/35 bg-[#22D3EE]/15 px-3 py-1 text-xs font-mono font-medium text-[#67E8F9]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#22D3EE]" />
               {studentCount.toLocaleString()} Active Students
             </span>
           )}
@@ -1481,20 +1481,20 @@ export function AdminPanelView({
         <div
           className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium backdrop-blur-md ${
             banner.type === "success"
-              ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
-              : "border-rose-500/30 bg-rose-500/15 text-rose-300"
+              ? "border-[#34D399]/35 bg-[#34D399]/15 text-[#6EE7B7]"
+              : "border-[#FB7185]/35 bg-[#FB7185]/15 text-[#FDA4AF]"
           }`}
         >
           {banner.type === "success" ? (
-            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+            <CheckCircle2 className="h-4 w-4 text-[#34D399] shrink-0" />
           ) : (
-            <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+            <AlertTriangle className="h-4 w-4 text-[#FB7185] shrink-0" />
           )}
           <span>{banner.text}</span>
         </div>
       )}
 
-      <div className="bw-card flex w-full flex-wrap gap-1 p-1 sm:inline-flex sm:w-auto">
+      <div className="bw-card bg-[#151F38]/90 border-white/[0.12] flex w-full flex-wrap gap-1 p-1 sm:inline-flex sm:w-auto">
         {[
           { id: "students" as const, icon: Upload, label: "Student Upload" },
           { id: "users" as const, icon: Users, label: "Staff & Users" },
@@ -1512,8 +1512,8 @@ export function AdminPanelView({
             onClick={() => setActiveTab(id)}
             className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-all ${
               activeTab === id
-                ? "bg-[#7C3AED] text-white shadow-[0_0_0_1px_rgba(139,92,246,0.45),0_4px_14px_rgba(124,58,237,0.35)]"
-                : "text-[#94A3B8] hover:bg-white/[0.05] hover:text-[#F8FAFC]"
+                ? "bg-[#7C3AED] text-white shadow-[0_0_0_1px_rgba(167,139,250,0.45),0_4px_14px_rgba(124,58,237,0.35)]"
+                : "text-[#94A3B8] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             }`}
           >
             <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -1525,9 +1525,9 @@ export function AdminPanelView({
       {activeTab === "students" && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <div className="bw-card lg:col-span-7 p-5 space-y-3">
+            <div className="bw-card bg-[#151F38]/90 border-white/[0.12] lg:col-span-7 p-5 space-y-3">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#8B5CF6]/30 bg-[#8B5CF6]/15 text-[#A78BFA]">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#A78BFA]/35 bg-[#A78BFA]/15 text-[#A78BFA]">
                   <ClipboardPaste className="h-4 w-4" />
                 </div>
                 <div>
@@ -1545,7 +1545,7 @@ export function AdminPanelView({
                 value={excelPasteText}
                 onChange={(e) => setExcelPasteText(e.target.value)}
                 placeholder={`SRINIVASAN V\t950024104006\nHEMA S\t950024104002`}
-                className="bw-input w-full p-3 font-mono text-xs"
+                className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] w-full p-3 font-mono text-xs"
               />
 
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1575,17 +1575,17 @@ export function AdminPanelView({
                 const file = e.dataTransfer.files?.[0];
                 if (file) handleCsvFile(file);
               }}
-              className={`bw-card lg:col-span-5 flex flex-col items-center justify-center border-2 border-dashed p-8 text-center transition-colors ${
+              className={`bw-card bg-[#151F38]/90 lg:col-span-5 flex flex-col items-center justify-center border-2 border-dashed p-8 text-center transition-colors ${
                 dragActive
-                  ? "border-[#8B5CF6] bg-[#8B5CF6]/10"
+                  ? "border-[#A78BFA] bg-[#A78BFA]/10"
                   : "border-white/[0.14] hover:border-white/[0.24]"
               }`}
             >
               <div
                 className={`mb-3 flex h-12 w-12 items-center justify-center rounded-xl border ${
                   dragActive
-                    ? "border-[#8B5CF6]/40 bg-[#8B5CF6]/20 text-[#C4B5FD]"
-                    : "border-white/[0.1] bg-white/[0.04] text-[#94A3B8]"
+                    ? "border-[#A78BFA]/45 bg-[#A78BFA]/20 text-[#C4B5FD]"
+                    : "border-white/[0.12] bg-[#1B2744]/70 text-[#CBD5E1]"
                 }`}
               >
                 <Upload className="h-6 w-6" />
@@ -1595,7 +1595,7 @@ export function AdminPanelView({
               </p>
               <p className="mt-1 text-xs text-[#94A3B8]">
                 Columns:{" "}
-                <code className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[#CBD5E1]">
+                <code className="rounded border border-white/[0.12] bg-[#1B2744]/80 px-1.5 py-0.5 font-mono text-[#CBD5E1]">
                   reg_no,name
                 </code>
               </p>
@@ -1619,8 +1619,8 @@ export function AdminPanelView({
           </div>
 
           {parsedRows.length > 0 && (
-            <div className="bw-card overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3.5">
+            <div className="bw-card bg-[#151F38]/90 border-white/[0.12] overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.12] px-4 py-3.5">
                 <div>
                   <h2 className="text-sm font-semibold text-[#F8FAFC]">
                     Preview (First 5 of {parsedRows.length} rows)
@@ -1656,18 +1656,18 @@ export function AdminPanelView({
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[13px]">
                   <thead>
-                    <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
+                    <tr className="border-b border-white/[0.12] bg-[#121B33]/85 text-[#94A3B8]">
                       <th className="px-4 py-2.5 font-medium">Register No</th>
                       <th className="px-4 py-2.5 font-medium">Name</th>
                       <th className="px-4 py-2.5 font-medium">Department</th>
                       <th className="px-4 py-2.5 font-medium">Batch Year</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/[0.07]">
+                  <tbody className="divide-y divide-white/[0.08]">
                     {parsedRows.slice(0, 5).map((r) => (
                       <tr
                         key={`${r.regNo}:${r.department}`}
-                        className="hover:bg-white/[0.04]"
+                        className="hover:bg-white/[0.06]"
                       >
                         <td className="px-4 py-2.5 font-mono font-medium text-[#F8FAFC]">
                           {r.regNo}
@@ -1695,10 +1695,10 @@ export function AdminPanelView({
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <form
             onSubmit={requestCreateUser}
-            className="bw-card lg:col-span-4 p-5 space-y-3 self-start"
+            className="bw-card bg-[#151F38]/90 border-white/[0.12] lg:col-span-4 p-5 space-y-3 self-start"
           >
             <div className="flex items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#8B5CF6]/30 bg-[#8B5CF6]/15 text-[#A78BFA]">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#A78BFA]/35 bg-[#A78BFA]/15 text-[#A78BFA]">
                 <Plus className="h-3.5 w-3.5" />
               </div>
               <h2 className="text-sm font-semibold text-[#F8FAFC]">
@@ -1716,7 +1716,7 @@ export function AdminPanelView({
                 value={newUsername}
                 onChange={(e) => setNewUsername(e.target.value)}
                 placeholder="e.g. gate1 or staff_cse"
-                className="bw-input h-10 w-full px-3 text-xs"
+                className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-10 w-full px-3 text-xs"
               />
             </div>
 
@@ -1729,6 +1729,7 @@ export function AdminPanelView({
                 minLength={newRole === "SUPER_ADMIN" ? 8 : 6}
                 value={newPassword}
                 onChange={setNewPassword}
+                className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-10 w-full pr-10 text-xs"
                 placeholder={
                   newRole === "SUPER_ADMIN"
                     ? "Minimum 8 characters"
@@ -1744,7 +1745,7 @@ export function AdminPanelView({
               <select
                 value={newRole}
                 onChange={(e) => setNewRole(e.target.value as UserRole)}
-                className="bw-input h-10 w-full px-3 text-xs"
+                className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-10 w-full px-3 text-xs"
               >
                 <option value="SECURITY">SECURITY (Gate Scanner)</option>
                 <option value="STAFF">STAFF (Department Late Comers)</option>
@@ -1765,7 +1766,7 @@ export function AdminPanelView({
                 <select
                   value={newDept}
                   onChange={(e) => setNewDept(e.target.value)}
-                  className="bw-input h-10 w-full px-3 text-xs"
+                  className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-10 w-full px-3 text-xs"
                 >
                   {deptOptions.map((d) => (
                     <option key={d} value={d}>
@@ -1781,8 +1782,8 @@ export function AdminPanelView({
             </button>
           </form>
 
-          <div className="bw-card lg:col-span-8 overflow-hidden">
-            <div className="border-b border-white/[0.08] px-4 py-3.5">
+          <div className="bw-card bg-[#151F38]/90 border-white/[0.12] lg:col-span-8 overflow-hidden">
+            <div className="border-b border-white/[0.12] px-4 py-3.5">
               <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 Existing Accounts ({users.length})
               </h2>
@@ -1790,7 +1791,7 @@ export function AdminPanelView({
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
+                  <tr className="border-b border-white/[0.12] bg-[#121B33]/85 text-[#94A3B8]">
                     <th className="px-4 py-2.5 font-medium">Username</th>
                     <th className="px-4 py-2.5 font-medium">Role</th>
                     <th className="px-4 py-2.5 font-medium">Department</th>
@@ -1799,9 +1800,9 @@ export function AdminPanelView({
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/[0.07]">
+                <tbody className="divide-y divide-white/[0.08]">
                   {users.map((u) => (
-                    <tr key={u.id} className="hover:bg-white/[0.04]">
+                    <tr key={u.id} className="hover:bg-white/[0.06]">
                       <td className="px-4 py-3 font-mono font-medium text-[#F8FAFC]">
                         {u.username}
                       </td>
@@ -1833,7 +1834,7 @@ export function AdminPanelView({
                                 value={resetPasswordVal}
                                 onChange={setResetPasswordVal}
                                 placeholder="New password"
-                                className="bw-input h-8 w-full text-xs"
+                                className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-8 w-full text-xs"
                               />
                             </div>
                             <button
@@ -1860,14 +1861,14 @@ export function AdminPanelView({
                               }}
                               className="inline-flex items-center gap-1 text-[#CBD5E1] transition-colors hover:text-[#F8FAFC]"
                             >
-                              <KeyRound className="h-3.5 w-3.5 text-[#3B82F6]" />
+                              <KeyRound className="h-3.5 w-3.5 text-[#38BDF8]" />
                               <span>Reset</span>
                             </button>
                             {u.username !== currentUsername && (
                               <button
                                 type="button"
                                 onClick={() => requestDeleteUser(u)}
-                                className="inline-flex items-center gap-1 text-rose-400 transition-colors hover:text-rose-300"
+                                className="inline-flex items-center gap-1 text-[#FB7185] transition-colors hover:text-[#FDA4AF]"
                                 title="Delete user"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -1886,8 +1887,8 @@ export function AdminPanelView({
       )}
 
       {activeTab === "sessions" && (
-        <div className="bw-card overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-3.5">
+        <div className="bw-card bg-[#151F38]/90 border-white/[0.12] overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.12] px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 Active Logged-In Devices ({sessions.length})
@@ -1901,7 +1902,7 @@ export function AdminPanelView({
               <button
                 type="button"
                 onClick={requestRevokeOtherSessions}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#FB7185]/35 bg-[#FB7185]/15 px-3 text-xs font-medium text-[#FDA4AF] transition-colors hover:bg-[#FB7185]/25"
               >
                 <ShieldOff className="h-3.5 w-3.5" />
                 <span>Sign Out All Other Devices</span>
@@ -1912,7 +1913,7 @@ export function AdminPanelView({
           <div className="overflow-x-auto">
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
+                <tr className="border-b border-white/[0.12] bg-[#121B33]/85 text-[#94A3B8]">
                   <th className="px-4 py-3 font-medium">Account</th>
                   <th className="px-4 py-3 font-medium">Device / Browser</th>
                   <th className="px-4 py-3 font-medium">IP Address</th>
@@ -1922,7 +1923,7 @@ export function AdminPanelView({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.07]">
+              <tbody className="divide-y divide-white/[0.08]">
                 {sessions.length === 0 ? (
                   <tr>
                     <td
@@ -1936,7 +1937,7 @@ export function AdminPanelView({
                   sessions.map((s) => {
                     const isMobile = /Android|iPhone|iPad/i.test(s.deviceName);
                     return (
-                      <tr key={s.id} className="hover:bg-white/[0.04]">
+                      <tr key={s.id} className="hover:bg-white/[0.06]">
                         <td className="px-4 py-3">
                           <div className="font-mono font-medium text-[#F8FAFC]">
                             {s.username}
@@ -1949,13 +1950,13 @@ export function AdminPanelView({
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-2 font-medium text-[#F8FAFC]">
                             {isMobile ? (
-                              <Smartphone className="h-4 w-4 text-[#06B6D4] shrink-0" />
+                              <Smartphone className="h-4 w-4 text-[#22D3EE] shrink-0" />
                             ) : (
-                              <Laptop className="h-4 w-4 text-[#3B82F6] shrink-0" />
+                              <Laptop className="h-4 w-4 text-[#38BDF8] shrink-0" />
                             )}
                             <span>{s.deviceName}</span>
                             {s.isCurrent && (
-                              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                              <span className="rounded-full border border-[#34D399]/35 bg-[#34D399]/15 px-2 py-0.5 text-[11px] font-medium text-[#6EE7B7]">
                                 This Device
                               </span>
                             )}
@@ -1969,14 +1970,14 @@ export function AdminPanelView({
                         </td>
                         <td className="whitespace-nowrap px-4 py-3 text-right">
                           {s.isCurrent ? (
-                            <span className="text-xs font-medium text-emerald-400">
+                            <span className="text-xs font-medium text-[#34D399]">
                               Active
                             </span>
                           ) : (
                             <button
                               type="button"
                               onClick={() => requestRevokeSession(s)}
-                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#FB7185]/35 bg-[#FB7185]/15 px-2.5 text-xs font-medium text-[#FDA4AF] transition-colors hover:bg-[#FB7185]/25"
                             >
                               <ShieldOff className="h-3.5 w-3.5" />
                               <span>Revoke Key</span>
@@ -1995,7 +1996,7 @@ export function AdminPanelView({
 
       {activeTab === "database" && (
         <div className="space-y-4">
-          <form onSubmit={runDbFilterQuery} className="bw-card p-4 space-y-3">
+          <form onSubmit={runDbFilterQuery} className="bw-card bg-[#151F38]/90 border-white/[0.12] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-[#F8FAFC]">
@@ -2031,7 +2032,7 @@ export function AdminPanelView({
                   onChange={(e) =>
                     handleDbTableChange(e.target.value as DbTableName)
                   }
-                  className="bw-input h-9 w-full px-2.5 text-xs font-medium"
+                  className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-9 w-full px-2.5 text-xs font-medium"
                 >
                   <option value="Student">Students</option>
                   <option value="GraduatedStudent">Passed-Out Students</option>
@@ -2055,7 +2056,7 @@ export function AdminPanelView({
                   <select
                     value={dbDept}
                     onChange={(e) => setDbDept(e.target.value)}
-                    className="bw-input h-9 w-full px-2.5 text-xs"
+                    className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-9 w-full px-2.5 text-xs"
                   >
                     <option value="ALL">All Departments</option>
                     {deptOptions.map((d) => (
@@ -2079,7 +2080,7 @@ export function AdminPanelView({
                     value={dbBatch}
                     onChange={(e) => setDbBatch(e.target.value)}
                     placeholder="e.g. 2024"
-                    className="bw-input h-9 w-full px-2.5 font-mono text-xs"
+                    className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-9 w-full px-2.5 font-mono text-xs"
                   />
                 </div>
               )}
@@ -2093,7 +2094,7 @@ export function AdminPanelView({
                     type="date"
                     value={dbDateKey}
                     onChange={(e) => setDbDateKey(e.target.value)}
-                    className="bw-input h-9 w-full px-2.5 font-mono text-xs"
+                    className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-9 w-full px-2.5 font-mono text-xs"
                   />
                 </div>
               )}
@@ -2106,7 +2107,7 @@ export function AdminPanelView({
                   <select
                     value={dbRole}
                     onChange={(e) => setDbRole(e.target.value)}
-                    className="bw-input h-9 w-full px-2.5 text-xs"
+                    className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-9 w-full px-2.5 text-xs"
                   >
                     <option value="ALL">All Roles</option>
                     <option value="SECURITY">SECURITY</option>
@@ -2133,29 +2134,29 @@ export function AdminPanelView({
                         ? "Search username..."
                         : "Reg No, Name..."
                     }
-                    className="bw-input h-9 w-full px-2.5 text-xs"
+                    className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-9 w-full px-2.5 text-xs"
                   />
                 </div>
               )}
             </div>
 
             {dbError && (
-              <p className="rounded-lg border border-amber-500/30 bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-300">
+              <p className="rounded-lg border border-[#FBBF24]/35 bg-[#FBBF24]/15 px-3 py-2 text-xs font-medium text-[#FDE68A]">
                 {dbError}
               </p>
             )}
             {dbHasMore && (
-              <p className="rounded-lg border border-amber-500/30 bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-200">
+              <p className="rounded-lg border border-[#FBBF24]/35 bg-[#FBBF24]/15 px-3 py-2 text-xs font-medium text-[#FDE68A]">
                 Showing the first {dbRows.length} matching records. Additional rows exist — narrow your filters to see specific entries.
               </p>
             )}
           </form>
 
-          <div className="bw-card overflow-hidden">
+          <div className="bw-card bg-[#151F38]/90 border-white/[0.12] overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
+                  <tr className="border-b border-white/[0.12] bg-[#121B33]/85 text-[#94A3B8]">
                     {dbColumns.length === 0 ? (
                       <th className="px-4 py-3 font-medium">Results</th>
                     ) : (
@@ -2172,7 +2173,7 @@ export function AdminPanelView({
                     )}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/[0.07]">
+                <tbody className="divide-y divide-white/[0.08]">
                   {dbRows.length === 0 ? (
                     <tr>
                       <td
@@ -2193,7 +2194,7 @@ export function AdminPanelView({
                         String(row.username || "") === currentUsername;
 
                       return (
-                        <tr key={idx} className="hover:bg-white/[0.04]">
+                        <tr key={idx} className="hover:bg-white/[0.06]">
                           {dbColumns.map((col) => {
                             const val = row[col];
                             const editableField =
@@ -2233,7 +2234,7 @@ export function AdminPanelView({
                                           [col]: e.target.value,
                                         }))
                                       }
-                                      className="bw-input h-7 min-w-[90px] w-full px-2 text-xs"
+                                      className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-7 min-w-[90px] w-full px-2 text-xs"
                                     >
                                       <option value="true">true</option>
                                       <option value="false">false</option>
@@ -2262,7 +2263,7 @@ export function AdminPanelView({
                                           [col]: e.target.value,
                                         }))
                                       }
-                                      className="bw-input h-7 min-w-[110px] w-full px-2 text-xs"
+                                      className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-7 min-w-[110px] w-full px-2 text-xs"
                                     />
                                   )
                                 ) : col === "minutesLate" &&
@@ -2322,7 +2323,7 @@ export function AdminPanelView({
                                       }
                                       setDbEditDraft(draft);
                                     }}
-                                    className="text-[#94A3B8] transition-colors hover:text-[#8B5CF6]"
+                                    className="text-[#94A3B8] transition-colors hover:text-[#A78BFA]"
                                     title="Edit row"
                                   >
                                     <Pencil className="h-3.5 w-3.5" />
@@ -2332,7 +2333,7 @@ export function AdminPanelView({
                                   <button
                                     type="button"
                                     onClick={() => requestDbDelete(row)}
-                                    className="text-rose-400 transition-colors hover:text-rose-300"
+                                    className="text-[#FB7185] transition-colors hover:text-[#FDA4AF]"
                                     title="Delete row"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
@@ -2357,7 +2358,7 @@ export function AdminPanelView({
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <form
               onSubmit={requestSaveSettings}
-              className="bw-card lg:col-span-7 p-5 space-y-5"
+              className="bw-card bg-[#151F38]/90 border-white/[0.12] lg:col-span-7 p-5 space-y-5"
             >
               <div>
                 <h2 className="text-sm font-semibold text-[#F8FAFC]">
@@ -2381,7 +2382,7 @@ export function AdminPanelView({
                       settingsDirtyRef.current = true;
                       setCollegeName(e.target.value);
                     }}
-                    className="bw-input h-10 w-full px-3 text-xs"
+                    className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-10 w-full px-3 text-xs"
                   />
                 </div>
 
@@ -2397,7 +2398,7 @@ export function AdminPanelView({
                       settingsDirtyRef.current = true;
                       setCutoffTime(e.target.value);
                     }}
-                    className="bw-input h-10 w-full px-3 font-mono text-xs"
+                    className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] h-10 w-full px-3 font-mono text-xs"
                   />
                 </div>
               </div>
@@ -2407,8 +2408,8 @@ export function AdminPanelView({
                   Department Code Mapping
                 </label>
 
-                <div className="glass-subcard divide-y divide-white/[0.07] overflow-hidden">
-                  <div className="grid grid-cols-12 bg-[#0A0F1E]/90 px-3 py-2 text-xs font-medium text-[#94A3B8]">
+                <div className="glass-subcard bg-[#1B2744]/70 border-white/[0.12] divide-y divide-white/[0.08] overflow-hidden">
+                  <div className="grid grid-cols-12 bg-[#121B33]/85 px-3 py-2 text-xs font-medium text-[#94A3B8]">
                     <span className="col-span-4">3-Digit Code</span>
                     <span className="col-span-6">Department Name</span>
                     <span className="col-span-2 text-right">Remove</span>
@@ -2417,7 +2418,7 @@ export function AdminPanelView({
                   {deptRows.map((row, idx) => (
                     <div
                       key={row.uid}
-                      className="grid grid-cols-12 items-center gap-2 px-3 py-2 transition-colors hover:bg-white/[0.03]"
+                      className="grid grid-cols-12 items-center gap-2 px-3 py-2 transition-colors hover:bg-white/[0.06]"
                     >
                       <input
                         type="text"
@@ -2431,7 +2432,7 @@ export function AdminPanelView({
                             )
                           );
                         }}
-                        className="bw-input col-span-4 h-8 px-2.5 font-mono text-xs"
+                        className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] col-span-4 h-8 px-2.5 font-mono text-xs"
                       />
                       <input
                         type="text"
@@ -2446,7 +2447,7 @@ export function AdminPanelView({
                             )
                           );
                         }}
-                        className="bw-input col-span-6 h-8 px-2.5 text-xs uppercase"
+                        className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] col-span-6 h-8 px-2.5 text-xs uppercase"
                       />
                       <div className="col-span-2 flex justify-end">
                         <button
@@ -2457,7 +2458,7 @@ export function AdminPanelView({
                               prev.filter((_, i) => i !== idx)
                             );
                           }}
-                          className="rounded p-1 text-[#94A3B8] transition-colors hover:bg-rose-500/15 hover:text-rose-400"
+                          className="rounded p-1 text-[#94A3B8] transition-colors hover:bg-[#FB7185]/15 hover:text-[#FB7185]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -2465,21 +2466,21 @@ export function AdminPanelView({
                     </div>
                   ))}
 
-                  <div className="grid grid-cols-12 items-center gap-2 bg-[#0A0F1E]/90 px-3 py-2.5">
+                  <div className="grid grid-cols-12 items-center gap-2 bg-[#121B33]/85 px-3 py-2.5">
                     <input
                       type="text"
                       maxLength={3}
                       value={newCodeInput}
                       onChange={(e) => setNewCodeInput(e.target.value)}
                       placeholder="Code (105)"
-                      className="bw-input col-span-4 h-8 px-2.5 font-mono text-xs"
+                      className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] col-span-4 h-8 px-2.5 font-mono text-xs"
                     />
                     <input
                       type="text"
                       value={newDeptNameInput}
                       onChange={(e) => setNewDeptNameInput(e.target.value)}
                       placeholder="Dept (EEE)"
-                      className="bw-input col-span-5 h-8 px-2.5 text-xs uppercase"
+                      className="bw-input bg-[#101930]/90 border-white/[0.14] focus:border-[#A78BFA] focus:bg-[#151F38] col-span-5 h-8 px-2.5 text-xs uppercase"
                     />
                     <div className="col-span-3 flex justify-end">
                       <button
@@ -2501,9 +2502,9 @@ export function AdminPanelView({
             </form>
 
             <div className="lg:col-span-5 space-y-4">
-              <div className="bw-card p-5 space-y-3">
+              <div className="bw-card bg-[#151F38]/90 border-white/[0.12] p-5 space-y-3">
                 <div className="flex items-center gap-2">
-                  <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#3B82F6]/30 bg-[#3B82F6]/15 text-[#60A5FA]">
+                  <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#38BDF8]/35 bg-[#38BDF8]/15 text-[#38BDF8]">
                     <Archive className="h-3.5 w-3.5" />
                   </div>
                   <h2 className="text-sm font-semibold text-[#F8FAFC]">
@@ -2512,7 +2513,7 @@ export function AdminPanelView({
                 </div>
                 <p className="text-xs leading-relaxed text-[#94A3B8]">
                   Archive an entire passed-out batch into{" "}
-                  <code className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[#CBD5E1]">
+                  <code className="rounded border border-white/[0.12] bg-[#1B2744]/80 px-1.5 py-0.5 font-mono text-[#CBD5E1]">
                     GraduatedStudent
                   </code>{" "}
                   in one click, or restore an archived batch if needed.
@@ -2527,7 +2528,7 @@ export function AdminPanelView({
                     activeBatches.map((b) => (
                       <div
                         key={b.batchYear}
-                        className="glass-subcard flex items-center justify-between px-3 py-2"
+                        className="glass-subcard bg-[#1B2744]/70 border-white/[0.12] flex items-center justify-between px-3 py-2"
                       >
                         <div>
                           <span className="font-mono text-xs font-semibold text-[#F8FAFC]">
@@ -2550,14 +2551,14 @@ export function AdminPanelView({
                 </div>
 
                 {graduatedBatches.length > 0 && (
-                  <div className="pt-2 border-t border-white/[0.08] space-y-2">
+                  <div className="pt-2 border-t border-white/[0.12] space-y-2">
                     <span className="block text-xs font-medium text-[#94A3B8]">
                       Archived / Passed-Out Batches
                     </span>
                     {graduatedBatches.map((b) => (
                       <div
                         key={b.batchYear}
-                        className="glass-subcard flex items-center justify-between px-3 py-2"
+                        className="glass-subcard bg-[#1B2744]/70 border-white/[0.12] flex items-center justify-between px-3 py-2"
                       >
                         <div>
                           <span className="font-mono text-xs font-medium text-[#F8FAFC]">
@@ -2581,8 +2582,8 @@ export function AdminPanelView({
                 )}
               </div>
 
-              <div className="bw-card border-rose-500/30 p-5 space-y-3">
-                <h2 className="text-sm font-semibold text-rose-400">
+              <div className="bw-card bg-[#151F38]/90 border-[#FB7185]/35 p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-[#FB7185]">
                   Annual Archive &amp; Purge
                 </h2>
                 <p className="text-xs leading-relaxed text-[#94A3B8]">
@@ -2592,7 +2593,7 @@ export function AdminPanelView({
                 <button
                   type="button"
                   onClick={requestPurgeOldRecords}
-                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/15 px-4 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#FB7185]/35 bg-[#FB7185]/15 px-4 text-xs font-medium text-[#FDA4AF] transition-colors hover:bg-[#FB7185]/25"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Purge Records (&gt; 1 Year)</span>
@@ -2601,8 +2602,8 @@ export function AdminPanelView({
             </div>
           </div>
 
-          <div className="bw-card overflow-hidden">
-            <div className="border-b border-white/[0.08] px-4 py-3">
+          <div className="bw-card bg-[#151F38]/90 border-white/[0.12] overflow-hidden">
+            <div className="border-b border-white/[0.12] px-4 py-3">
               <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 Audit Trail (Latest 50 Activity Events)
               </h2>
@@ -2610,7 +2611,7 @@ export function AdminPanelView({
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
+                  <tr className="border-b border-white/[0.12] bg-[#121B33]/85 text-[#94A3B8]">
                     <th className="px-4 py-2.5 font-medium">Actor</th>
                     <th className="px-4 py-2.5 font-medium">Action</th>
                     <th className="px-4 py-2.5 font-medium">What Happened</th>
@@ -2619,7 +2620,7 @@ export function AdminPanelView({
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/[0.07]">
+                <tbody className="divide-y divide-white/[0.08]">
                   {auditLogs.length === 0 ? (
                     <tr>
                       <td
@@ -2631,12 +2632,12 @@ export function AdminPanelView({
                     </tr>
                   ) : (
                     auditLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-white/[0.04]">
+                      <tr key={log.id} className="hover:bg-white/[0.06]">
                         <td className="whitespace-nowrap px-4 py-2.5 font-mono font-medium text-[#F8FAFC]">
                           {log.actorUsername}
                         </td>
                         <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[#94A3B8]">
-                          <span className="rounded border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[#CBD5E1]">
+                          <span className="rounded border border-white/[0.12] bg-[#1B2744]/70 px-2 py-0.5 text-[#CBD5E1]">
                             {log.action}
                           </span>
                         </td>
@@ -2661,7 +2662,7 @@ export function AdminPanelView({
 
       {inspectRow && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#070B14]/70 backdrop-blur-md p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setInspectRow(null);
           }}
@@ -2669,9 +2670,9 @@ export function AdminPanelView({
           <div
             role="dialog"
             aria-modal="true"
-            className="bw-card border-white/[0.14] w-full max-w-lg p-5 space-y-3 max-h-[85vh] flex flex-col"
+            className="bw-card bg-[#151F38]/95 border-white/[0.14] w-full max-w-lg p-5 space-y-3 max-h-[85vh] flex flex-col"
           >
-            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+            <div className="flex items-center justify-between border-b border-white/[0.12] pb-3">
               <h3 className="text-sm font-semibold text-[#F8FAFC]">
                 {dbTable} Record Details
               </h3>
@@ -2687,7 +2688,7 @@ export function AdminPanelView({
               {Object.entries(inspectRow)
                 .filter(([k]) => k !== "passwordHash")
                 .map(([key, val]) => (
-                  <div key={key} className="glass-subcard p-2.5">
+                  <div key={key} className="glass-subcard bg-[#1B2744]/70 border-white/[0.12] p-2.5">
                     <span className="block text-[11px] font-medium text-[#94A3B8]">
                       {key}
                     </span>

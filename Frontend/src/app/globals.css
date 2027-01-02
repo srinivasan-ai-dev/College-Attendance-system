@@ -4,19 +4,19 @@
 
 @layer base {
   :root {
-    --bg-obsidian: #070A12;
-    --surface-glass: rgba(15, 22, 41, 0.75);
-    --surface-subglass: rgba(10, 15, 30, 0.75);
-    --surface-input: rgba(10, 15, 29, 0.85);
+    --bg-obsidian: #0B1120;
+    --surface-glass: rgba(21, 31, 56, 0.75);
+    --surface-subglass: rgba(27, 39, 68, 0.68);
+    --surface-input: rgba(16, 25, 48, 0.85);
     --text-primary: #F8FAFC;
     --text-secondary: #CBD5E1;
     --text-muted: #94A3B8;
     --text-subtle: #64748B;
     --accent-violet: #7C3AED;
     --accent-violet-hover: #8B5CF6;
-    --accent-blue: #3B82F6;
-    --accent-cyan: #06B6D4;
-    --border-glass: rgba(255, 255, 255, 0.09);
+    --accent-blue: #38BDF8;
+    --accent-cyan: #34D399;
+    --border-glass: rgba(255, 255, 255, 0.14);
   }
 
   html {
@@ -25,7 +25,7 @@
 
   html,
   body {
-    background-color: #070A12;
+    background-color: #0B1120;
     color: #F8FAFC;
     overflow-x: clip;
     -webkit-font-smoothing: antialiased;
@@ -33,30 +33,30 @@
   }
 
   select option {
-    background-color: #0F1629;
+    background-color: #151F38;
     color: #F8FAFC;
   }
 }
 
 @layer components {
   .bw-card {
-    @apply rounded-2xl border border-white/[0.09] bg-[#0F1629]/75 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.07),0_12px_32px_rgba(0,0,0,0.45)] transition-all duration-150 ease-out;
+    @apply rounded-2xl border border-white/[0.14] bg-[#151F38]/75 backdrop-blur-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_14px_38px_rgba(2,6,23,0.45)] transition-all duration-150 ease-out;
   }
 
   .glass-subcard {
-    @apply rounded-xl border border-white/[0.07] bg-[#0A0F1E]/75 backdrop-blur-md;
+    @apply rounded-xl border border-white/[0.11] bg-[#1B2744]/70 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.08)];
   }
 
   .bw-input {
-    @apply rounded-lg border border-white/[0.12] bg-[#0A0F1D]/85 text-[#F8FAFC] placeholder:text-[#64748B] transition-all duration-150 ease-out focus:border-[#8B5CF6] focus:bg-[#0F1629] focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/25;
+    @apply rounded-lg border border-white/[0.16] bg-[#101930]/85 text-[#F8FAFC] placeholder:text-[#94A3B8] transition-all duration-150 ease-out focus:border-[#A78BFA] focus:bg-[#162240] focus:outline-none focus:ring-2 focus:ring-[#A78BFA]/25;
   }
 
   .btn-black {
-    @apply rounded-lg bg-[#7C3AED] font-medium text-white shadow-[0_0_0_1px_rgba(139,92,246,0.35),0_4px_14px_rgba(124,58,237,0.35)] transition-all duration-150 ease-out hover:bg-[#8B5CF6] active:scale-[0.99] disabled:opacity-50;
+    @apply rounded-lg bg-[#7C3AED] font-medium text-white shadow-[0_0_0_1px_rgba(167,139,250,0.4),0_4px_16px_rgba(124,58,237,0.4)] transition-all duration-150 ease-out hover:bg-[#8B5CF6] active:scale-[0.99] disabled:opacity-50;
   }
 
   .btn-white {
-    @apply rounded-lg border border-white/[0.12] bg-white/[0.05] font-medium text-[#E2E8F0] backdrop-blur-md transition-all duration-150 ease-out hover:bg-white/[0.1] hover:border-white/[0.2] active:scale-[0.99] disabled:opacity-50;
+    @apply rounded-lg border border-white/[0.16] bg-white/[0.08] font-medium text-[#F1F5F9] backdrop-blur-md transition-all duration-150 ease-out hover:bg-white/[0.14] hover:border-white/[0.26] active:scale-[0.99] disabled:opacity-50;
   }
 }
 

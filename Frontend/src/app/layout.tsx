@@ -32,7 +32,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#070A12",
+  themeColor: "#0B1120",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
@@ -49,7 +49,7 @@ export default function RootLayout({
       className={`dark ${inter.variable} ${jetbrainsMono.variable}`}
       style={{ colorScheme: "dark" }}
     >
-      <body className="min-h-screen bg-[#070A12] font-sans text-[#F8FAFC] antialiased">
+      <body className="min-h-screen bg-[#0B1120] font-sans text-[#F8FAFC] antialiased">
         <PwaRegistrar />
         {children}
       </body>

@@ -26,6 +26,11 @@ import {
   Award,
   PieChart,
   Zap,
+  X,
+  Calendar,
+  ShieldAlert,
+  AlertTriangle,
+  CheckCircle2,
 } from "lucide-react";
 import {
   formatEntryReason,
@@ -44,6 +49,7 @@ import {
   buildGroupedCsvPayload,
   formatShortIstDate,
   groupEntriesByStudent,
+  type StudentLateSummary,
 } from "@/lib/attendanceGrouping";
 import { usePortalBootstrap } from "@/features/shared/PortalBootstrap";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
@@ -83,11 +89,32 @@ interface TrendPoint {
 
 const DEPT_BAR_PALETTE = [
   "#8B5CF6",
-  "#3B82F6",
-  "#06B6D4",
-  "#F59E0B",
-  "#10B981",
+  "#38BDF8",
+  "#22D3EE",
+  "#FBBF24",
+  "#34D399",
+  "#FB7185",
 ] as const;
+
+function getStudentInitials(name: string): string {
+  if (!name || name === "UNREGISTERED") return "UR";
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function getDossierReasonPillClass(reason?: string | null): string {
+  switch (reason) {
+    case "NO_ID_CARD":
+      return "border-amber-400/35 bg-amber-400/15 text-[#FBBF24]";
+    case "DAMAGED_QR":
+      return "border-rose-400/35 bg-rose-400/15 text-[#FB7185]";
+    case "QR_SCAN":
+      return "border-emerald-400/30 bg-emerald-400/15 text-[#34D399]";
+    default:
+      return "border-white/[0.14] bg-[#182442]/70 text-[#CBD5E1]";
+  }
+}
 
 function MiniSparkline({
   values,
@@ -222,6 +249,14 @@ export function DeanOverviewView({
   const [resolving, setResolving] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
 
+  const [topStudentsRange, setTopStudentsRange] = useState<"7d" | "30d">("7d");
+  const [topEntries, setTopEntries] = useState<ReportEntry[]>([]);
+  const [topLoading, setTopLoading] = useState(true);
+  const [topErrorMsg, setTopErrorMsg] = useState<string | null>(null);
+  const [spotlightDept, setSpotlightDept] = useState<string | null>(null);
+  const [selectedStudentSummary, setSelectedStudentSummary] =
+    useState<StudentLateSummary | null>(null);
+
   const [confirmState, setConfirmState] = useState<{
     title: string;
     description: string;
@@ -234,6 +269,7 @@ export function DeanOverviewView({
   const mountedRef = useRef(true);
   const statusTimerRef = useRef<number | null>(null);
   const reportAbortRef = useRef<AbortController | null>(null);
+  const topAbortRef = useRef<AbortController | null>(null);
   const portalBootstrap = usePortalBootstrap();
   const portalBootstrapRef = useRef(portalBootstrap);
   portalBootstrapRef.current = portalBootstrap;
@@ -253,6 +289,7 @@ export function DeanOverviewView({
     return () => {
       mountedRef.current = false;
       reportAbortRef.current?.abort();
+      topAbortRef.current?.abort();
       if (statusTimerRef.current !== null) {
         window.clearTimeout(statusTimerRef.current);
       }
@@ -333,7 +370,7 @@ export function DeanOverviewView({
           );
         }
       } finally {
-        if (mountedRef.current && !silent) {
+        if (mountedRef.current && reportAbortRef.current === controller) {
           setLoading(false);
         }
       }
@@ -449,10 +486,73 @@ export function DeanOverviewView({
     return () => window.clearTimeout(timer);
   }, [expectServerStream, fetchReport, portalBootstrap?.failed.deanReport]);
 
+  const fetchTopStudents = useCallback(
+    async (silent = false) => {
+      topAbortRef.current?.abort();
+      const controller = new AbortController();
+      topAbortRef.current = controller;
+
+      if (!silent) setTopLoading(true);
+      try {
+        const params = new URLSearchParams({
+          range: topStudentsRange,
+          department,
+          year,
+          sort: "repeats",
+        });
+        const data = await apiFetch<{
+          entries?: ReportEntry[];
+        }>(`/api/attendance?${params.toString()}`, {
+          signal: controller.signal,
+          timeoutMs: 12000,
+        });
+
+        if (!mountedRef.current || controller.signal.aborted) return;
+        const nextEntries = data.entries || [];
+        setTopEntries(nextEntries);
+        setTopErrorMsg(null);
+        writeSwrCache(
+          `dean:top-students:${topStudentsRange}:${department}:${year}`,
+          nextEntries
+        );
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        if (err instanceof ApiFetchError && err.redirected) return;
+        if (mountedRef.current && !silent) {
+          setTopErrorMsg(
+            err instanceof Error
+              ? err.message
+              : "Failed to load top late students."
+          );
+        }
+      } finally {
+        if (mountedRef.current && topAbortRef.current === controller) {
+          setTopLoading(false);
+        }
+      }
+    },
+    [topStudentsRange, department, year]
+  );
+
+  useLayoutEffect(() => {
+    const swrKey = `dean:top-students:${topStudentsRange}:${department}:${year}`;
+    const cached = readSwrCache<ReportEntry[]>(swrKey);
+    setTopErrorMsg(null);
+    if (cached) {
+      setTopEntries(cached);
+      setTopLoading(false);
+    } else {
+      setTopEntries([]);
+      setTopLoading(true);
+    }
+    void fetchTopStudents(Boolean(cached));
+  }, [fetchTopStudents, topStudentsRange, department, year]);
+
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState === "visible") {
         void fetchReport(true);
+        void fetchTopStudents(true);
       }
     };
     const interval = window.setInterval(refresh, 10000);
@@ -462,7 +562,10 @@ export function DeanOverviewView({
     try {
       if (typeof BroadcastChannel !== "undefined") {
         bc = new BroadcastChannel("gatepass_attendance_sync");
-        bc.onmessage = () => void fetchReport(true);
+        bc.onmessage = () => {
+          void fetchReport(true);
+          void fetchTopStudents(true);
+        };
       }
     } catch {
       // Ignore
@@ -473,7 +576,7 @@ export function DeanOverviewView({
       document.removeEventListener("visibilitychange", refresh);
       bc?.close();
     };
-  }, [fetchReport]);
+  }, [fetchReport, fetchTopStudents]);
 
   useEffect(() => {
     if (!resolvingEntry || confirmState) return;
@@ -500,7 +603,7 @@ export function DeanOverviewView({
             timeoutMs: 10000,
           });
           flashStatus("Record deleted and logged to Audit Trail.");
-          await fetchReport(false);
+          await Promise.all([fetchReport(false), fetchTopStudents(true)]);
         } catch (err) {
           if (err instanceof ApiFetchError && err.redirected) return;
           setErrorMsg(
@@ -549,7 +652,7 @@ export function DeanOverviewView({
           flashStatus(
             `Added ${target.regNo} (${name}) to Student DB & resolved records.`
           );
-          await fetchReport(false);
+          await Promise.all([fetchReport(false), fetchTopStudents(true)]);
         } catch (err) {
           if (err instanceof ApiFetchError && err.redirected) return;
           setResolvingEntry(null);
@@ -651,9 +754,63 @@ export function DeanOverviewView({
   );
 
   const topLateStudents = useMemo(
-    () => groupEntriesByStudent(entries, "days").slice(0, 4),
-    [entries]
+    () => groupEntriesByStudent(topEntries, "days").slice(0, 5),
+    [topEntries]
   );
+
+  const activeDossierSummary = useMemo(() => {
+    if (!selectedStudentSummary) return null;
+    const grouped = groupEntriesByStudent(topEntries, "days");
+    return grouped.find((g) => g.key === selectedStudentSummary.key) || null;
+  }, [selectedStudentSummary, topEntries]);
+
+  useEffect(() => {
+    if (selectedStudentSummary && !topLoading && !activeDossierSummary) {
+      setSelectedStudentSummary(null);
+    }
+  }, [selectedStudentSummary, topLoading, activeDossierSummary]);
+
+  useEffect(() => {
+    if (!activeDossierSummary || confirmState) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedStudentSummary(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeDossierSummary, confirmState]);
+
+  const handleExportStudentCsv = (summary: StudentLateSummary) => {
+    const todayKey = getISTParts().dateKey;
+    const headers = [
+      "Date",
+      "Time (IST)",
+      "Register No",
+      "Student Name",
+      "Department",
+      "Year",
+      "Late Duration",
+      "Minutes Late",
+      "Entry Mode",
+    ];
+    const rows = summary.entries.map((e) => [
+      excelText(e.dateKey),
+      getISTParts(new Date(e.timestamp)).timeFormatted,
+      excelText(e.regNo),
+      summary.studentName,
+      summary.department,
+      formatYearLabel(e.yearOfStudy),
+      formatLateDuration(e.minutesLate),
+      e.minutesLate,
+      formatEntryReason(e.entryReason),
+    ]);
+    downloadCsv(
+      `${summary.regNo}_${summary.department}_Late_Dossier_${topStudentsRange}_${todayKey}.csv`,
+      headers,
+      rows
+    );
+  };
 
   const unregisteredEntryCount = useMemo(
     () => entries.filter((e) => e.studentName === "UNREGISTERED").length,
@@ -894,7 +1051,10 @@ export function DeanOverviewView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => void fetchReport(false)}
+            onClick={() => {
+              void fetchReport(false);
+              void fetchTopStudents(true);
+            }}
             className="btn-white inline-flex h-10 items-center gap-1.5 px-3.5 text-xs"
             title="Refresh now"
           >
@@ -914,96 +1074,96 @@ export function DeanOverviewView({
       </div>
 
       {statusMsg && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-4 py-2.5 text-xs font-medium text-emerald-200 backdrop-blur-md">
+        <div className="rounded-xl border border-emerald-400/35 bg-emerald-400/15 px-4 py-2.5 text-xs font-medium text-emerald-200 backdrop-blur-md">
           {statusMsg}
         </div>
       )}
 
       {errorMsg && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/15 px-4 py-2.5 text-xs font-medium text-rose-200 backdrop-blur-md">
+        <div className="rounded-xl border border-rose-400/35 bg-rose-400/15 px-4 py-2.5 text-xs font-medium text-rose-200 backdrop-blur-md">
           {errorMsg}
         </div>
       )}
 
       {/* Top KPI Strip */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="bw-card p-4 flex flex-col justify-between">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 p-4 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <span className="text-xs font-medium text-[#94A3B8]">
+              <span className="text-xs font-medium text-[#CBD5E1]">
                 Total Late Entries
               </span>
               <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#F8FAFC]">
                 {kpis.totalEntries}
               </p>
             </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-blue-500/25 bg-blue-500/15 text-blue-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-400/30 bg-sky-400/15 text-[#38BDF8]">
               <Users className="h-4 w-4" />
             </div>
           </div>
           <MiniSparkline
             values={trendData.points.map((p) => p.count)}
-            color="#3B82F6"
+            color="#38BDF8"
           />
         </div>
 
-        <div className="bw-card p-4 flex flex-col justify-between">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 p-4 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <span className="text-xs font-medium text-[#94A3B8]">
+              <span className="text-xs font-medium text-[#CBD5E1]">
                 Unique Late Students
               </span>
               <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#F8FAFC]">
                 {uniqueStudentCount}
               </p>
             </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-500/25 bg-cyan-500/15 text-cyan-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/30 bg-cyan-400/15 text-[#22D3EE]">
               <UserCheck className="h-4 w-4" />
             </div>
           </div>
           <MiniSparkline
             values={trendData.points.map((p) => p.uniqueCount)}
-            color="#06B6D4"
+            color="#22D3EE"
           />
         </div>
 
-        <div className="bw-card p-4 flex flex-col justify-between">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 p-4 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <span className="text-xs font-medium text-[#94A3B8]">
+              <span className="text-xs font-medium text-[#CBD5E1]">
                 Repeat Offenders (&ge; 3x)
               </span>
               <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#F8FAFC]">
                 {kpis.repeatOffenders}
               </p>
             </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-500/25 bg-violet-500/15 text-violet-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-400/30 bg-violet-400/15 text-[#A78BFA]">
               <AlertCircle className="h-4 w-4" />
             </div>
           </div>
           <MiniSparkline
             values={trendData.points.map((p) => p.repeatCount)}
-            color="#8B5CF6"
+            color="#A78BFA"
           />
         </div>
 
-        <div className="bw-card p-4 flex flex-col justify-between">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 p-4 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <span className="text-xs font-medium text-[#94A3B8]">
+              <span className="text-xs font-medium text-[#CBD5E1]">
                 Average Late Duration
               </span>
               <p className="mt-1.5 font-mono text-xl sm:text-2xl font-bold tracking-tight text-[#F8FAFC]">
                 {formatLateDuration(kpis.avgMinutesLate)}
               </p>
             </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/15 text-emerald-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-400/30 bg-emerald-400/15 text-[#34D399]">
               <Clock className="h-4 w-4" />
             </div>
           </div>
           <MiniSparkline
             values={trendData.points.map((p) => p.avgMinutes)}
-            color="#10B981"
+            color="#34D399"
           />
         </div>
       </div>
@@ -1011,10 +1171,10 @@ export function DeanOverviewView({
       {/* Executive Visual Analytics Grid */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left: Late Comer Trends */}
-        <div className="bw-card lg:col-span-7 p-5 flex flex-col justify-between">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 lg:col-span-7 p-5 flex flex-col justify-between">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-violet-500/25 bg-violet-500/15 text-violet-400">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-violet-400/30 bg-violet-400/15 text-[#A78BFA]">
                 <TrendingUp className="h-4 w-4" />
               </div>
               <div>
@@ -1041,14 +1201,14 @@ export function DeanOverviewView({
               </div>
             </div>
 
-            <div className="inline-flex rounded-lg border border-white/[0.09] bg-[#0A0F1E]/80 p-0.5">
+            <div className="inline-flex rounded-lg border border-white/[0.13] bg-[#182442]/70 p-0.5">
               <button
                 type="button"
                 onClick={() => setChartMetric("count")}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-all ${
                   chartMetric === "count"
                     ? "bg-[#7C3AED] text-white shadow-sm"
-                    : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                    : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                 }`}
               >
                 Entries
@@ -1059,7 +1219,7 @@ export function DeanOverviewView({
                 className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-all ${
                   chartMetric === "avgMinutes"
                     ? "bg-[#7C3AED] text-white shadow-sm"
-                    : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                    : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                 }`}
               >
                 Avg Late
@@ -1068,7 +1228,7 @@ export function DeanOverviewView({
           </div>
 
           {trendData.points.length === 0 ? (
-            <div className="mt-2 flex h-48 items-center justify-center rounded-xl border border-dashed border-white/[0.1] bg-[#0A0F1E]/60 text-xs text-[#94A3B8]">
+            <div className="mt-2 flex h-48 items-center justify-center rounded-xl border border-dashed border-white/[0.13] bg-[#182442]/70 text-xs text-[#94A3B8]">
               No arrival distribution recorded for these filters yet.
             </div>
           ) : (
@@ -1115,8 +1275,8 @@ export function DeanOverviewView({
                       y2={tick.y}
                       stroke={
                         idx === arr.length - 1
-                          ? "rgba(255,255,255,0.14)"
-                          : "rgba(255,255,255,0.06)"
+                          ? "rgba(255,255,255,0.16)"
+                          : "rgba(255,255,255,0.08)"
                       }
                       strokeDasharray={idx === arr.length - 1 ? undefined : "3 3"}
                       strokeWidth="1"
@@ -1140,8 +1300,8 @@ export function DeanOverviewView({
                       y1={chartGeometry.avgBaselineY}
                       x2={chartGeometry.W - chartGeometry.padR}
                       y2={chartGeometry.avgBaselineY}
-                      stroke="#94A3B8"
-                      strokeOpacity="0.32"
+                      stroke="#CBD5E1"
+                      strokeOpacity="0.35"
                       strokeDasharray="4 4"
                       strokeWidth="1"
                     />
@@ -1149,7 +1309,7 @@ export function DeanOverviewView({
                       x={chartGeometry.W - chartGeometry.padR}
                       y={chartGeometry.avgBaselineY - 4}
                       textAnchor="end"
-                      className="fill-[#94A3B8] font-mono text-[9px]"
+                      className="fill-[#CBD5E1] font-mono text-[9px]"
                     >
                       avg{" "}
                       {chartMetric === "count"
@@ -1162,13 +1322,13 @@ export function DeanOverviewView({
                 {/* Flat Translucent Area Fill & Smooth Stroke */}
                 <path
                   d={chartGeometry.areaPath}
-                  fill="#8B5CF6"
-                  fillOpacity="0.13"
+                  fill="#A78BFA"
+                  fillOpacity="0.14"
                 />
                 <path
                   d={chartGeometry.linePath}
                   fill="none"
-                  stroke="#8B5CF6"
+                  stroke="#A78BFA"
                   strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
@@ -1181,8 +1341,8 @@ export function DeanOverviewView({
                     y1={chartGeometry.padT}
                     x2={activeCoord.x}
                     y2={chartGeometry.bottomY}
-                    stroke="#8B5CF6"
-                    strokeOpacity="0.45"
+                    stroke="#A78BFA"
+                    strokeOpacity="0.5"
                     strokeDasharray="3 3"
                     strokeWidth="1"
                   />
@@ -1207,7 +1367,7 @@ export function DeanOverviewView({
                           cx={x}
                           cy={y}
                           r={9}
-                          fill="#8B5CF6"
+                          fill="#A78BFA"
                           fillOpacity="0.28"
                         />
                       )}
@@ -1215,8 +1375,8 @@ export function DeanOverviewView({
                         cx={x}
                         cy={y}
                         r={isActive ? 4.5 : isPeak ? 4 : 2.75}
-                        fill={isActive || isPeak ? "#8B5CF6" : "#0F1629"}
-                        stroke={isActive ? "#F8FAFC" : "#8B5CF6"}
+                        fill={isActive || isPeak ? "#A78BFA" : "#121B33"}
+                        stroke={isActive ? "#F8FAFC" : "#A78BFA"}
                         strokeWidth={isActive ? 2 : 1.75}
                       />
                     </g>
@@ -1281,7 +1441,7 @@ export function DeanOverviewView({
               {/* Floating Dark Glass Tooltip */}
               {activeCoord && (
                 <div
-                  className={`pointer-events-none absolute z-10 -translate-x-1/2 rounded-lg border border-white/[0.15] bg-[#0B101E]/95 px-2.5 py-1.5 text-[11px] shadow-xl backdrop-blur-xl ${
+                  className={`pointer-events-none absolute z-10 -translate-x-1/2 rounded-lg border border-white/[0.14] bg-[#121B33]/95 px-2.5 py-1.5 text-[11px] shadow-xl backdrop-blur-xl ${
                     activeCoord.y < 64
                       ? "translate-y-2.5"
                       : "-translate-y-[calc(100%+10px)]"
@@ -1298,7 +1458,7 @@ export function DeanOverviewView({
                     {activeCoord.pt.label}
                   </div>
                   <div className="mt-0.5 flex items-center gap-2 whitespace-nowrap">
-                    <span className="font-mono font-semibold text-[#8B5CF6]">
+                    <span className="font-mono font-semibold text-[#A78BFA]">
                       {activeCoord.pt.count}{" "}
                       {activeCoord.pt.count === 1 ? "entry" : "entries"}
                     </span>
@@ -1319,29 +1479,29 @@ export function DeanOverviewView({
               {
                 label: "≤ 15m",
                 val: trendData.severity.under15,
-                dot: "bg-[#10B981]",
+                dot: "bg-[#34D399]",
               },
               {
                 label: "16–30m",
                 val: trendData.severity.m16to30,
-                dot: "bg-[#06B6D4]",
+                dot: "bg-[#22D3EE]",
               },
               {
                 label: "31–60m",
                 val: trendData.severity.m31to60,
-                dot: "bg-[#F59E0B]",
+                dot: "bg-[#FBBF24]",
               },
               {
                 label: "> 1 hr",
                 val: trendData.severity.over1hr,
-                dot: "bg-[#EF4444]",
+                dot: "bg-[#FB7185]",
               },
             ].map((item) => (
               <div
                 key={item.label}
-                className="glass-subcard px-2.5 py-2 text-center"
+                className="rounded-xl border border-white/[0.12] bg-[#182442]/70 px-2.5 py-2 text-center backdrop-blur-md"
               >
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#94A3B8]">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#CBD5E1]">
                   <span className={`h-1.5 w-1.5 rounded-full ${item.dot}`} />
                   {item.label}
                 </span>
@@ -1354,10 +1514,10 @@ export function DeanOverviewView({
         </div>
 
         {/* Right: Department-wise Overview */}
-        <div className="bw-card lg:col-span-5 p-5 flex flex-col justify-between">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 lg:col-span-5 p-5 flex flex-col justify-between">
           <div className="mb-4 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-blue-500/25 bg-blue-500/15 text-blue-400">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-400/30 bg-sky-400/15 text-[#38BDF8]">
                 <BarChart3 className="h-4 w-4" />
               </div>
               <div>
@@ -1381,14 +1541,17 @@ export function DeanOverviewView({
           </div>
 
           {deptEntries.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center py-8 text-center text-xs text-[#94A3B8]">
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/[0.12] bg-[#182442]/70 py-8 text-center text-xs text-[#94A3B8]">
               No department late data in this range yet.
             </div>
           ) : (
             <div className="space-y-3">
               {deptEntries.map(([dept, count], idx) => {
                 const maxCount = deptEntries[0]?.[1] || 1;
-                const widthPct = Math.max(4, Math.round((count / maxCount) * 100));
+                const widthPct =
+                  count === 0
+                    ? 0
+                    : Math.max(4, Math.round((count / maxCount) * 100));
                 const sharePct =
                   totalDeptCount > 0
                     ? Math.round((count / totalDeptCount) * 100)
@@ -1405,7 +1568,7 @@ export function DeanOverviewView({
                     onClick={() =>
                       setDepartment((prev) => (prev === dept ? "all" : dept))
                     }
-                    className={`group block w-full text-left transition-opacity ${
+                    className={`group block w-full rounded-lg px-2 py-1 text-left transition-all hover:bg-white/[0.06] ${
                       dimmed ? "opacity-50 hover:opacity-85" : "opacity-100"
                     }`}
                   >
@@ -1427,7 +1590,7 @@ export function DeanOverviewView({
                         {sharePct}%)
                       </span>
                     </div>
-                    <div className="h-2.5 w-full overflow-hidden rounded-full border border-white/[0.06] bg-white/[0.06]">
+                    <div className="h-2.5 w-full overflow-hidden rounded-full border border-white/[0.12] bg-white/[0.08]">
                       <div
                         className="h-full rounded-full transition-all duration-300"
                         style={{
@@ -1447,10 +1610,10 @@ export function DeanOverviewView({
       {/* Secondary Executive Insights Row */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Top Late Students */}
-        <div className="bw-card lg:col-span-5 p-5 flex flex-col justify-between">
-          <div className="mb-3.5 flex items-center justify-between gap-2">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 lg:col-span-5 p-5 flex flex-col justify-between">
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/15 text-amber-400">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-400/30 bg-amber-400/15 text-[#FBBF24]">
                 <Award className="h-4 w-4" />
               </div>
               <div>
@@ -1458,34 +1621,70 @@ export function DeanOverviewView({
                   Top Late Students
                 </h2>
                 <p className="text-xs text-[#94A3B8]">
-                  {range === "today"
-                    ? "Most frequent arrivals today"
-                    : `Highest late days · ${rangeLabel}`}
+                  Click any student to open dossier ·{" "}
+                  {topStudentsRange === "7d" ? "Last 7 Days" : "Last 30 Days"}
                 </p>
               </div>
             </div>
+
+            <div
+              className="inline-flex rounded-lg border border-white/[0.13] bg-[#182442]/70 p-0.5"
+              role="group"
+              aria-label="Top late students range"
+            >
+              {(
+                [
+                  ["7d", "7 Days"],
+                  ["30d", "30 Days"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setTopStudentsRange(key)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-all ${
+                    topStudentsRange === key
+                      ? "bg-[#7C3AED] text-white shadow-sm"
+                      : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {topLateStudents.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-[#0A0F1E]/60 py-8 text-xs text-[#94A3B8]">
-              No late entries in this window
+          {topLoading && topLateStudents.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/[0.12] bg-[#182442]/70 py-8 text-xs text-[#94A3B8]">
+              Loading top repeat offenders...
+            </div>
+          ) : topErrorMsg && topLateStudents.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-rose-400/30 bg-rose-500/15 px-4 py-8 text-center text-xs text-rose-200">
+              {topErrorMsg}
+            </div>
+          ) : topLateStudents.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/[0.12] bg-[#182442]/70 py-8 text-xs text-[#94A3B8]">
+              No late entries in this{" "}
+              {topStudentsRange === "7d" ? "7-day" : "30-day"} window
             </div>
           ) : (
             <div className="space-y-2">
               {topLateStudents.map((student, idx) => {
                 const rankBadgeClass =
                   idx === 0
-                    ? "border-amber-500/35 bg-amber-500/15 text-amber-300"
+                    ? "border-amber-400/40 bg-amber-400/15 text-[#FBBF24]"
                     : idx === 1
-                    ? "border-slate-400/30 bg-slate-400/15 text-slate-200"
+                    ? "border-sky-400/35 bg-sky-400/15 text-[#38BDF8]"
                     : idx === 2
-                    ? "border-cyan-500/35 bg-cyan-500/15 text-cyan-300"
-                    : "border-white/[0.12] bg-white/[0.05] text-[#94A3B8]";
+                    ? "border-cyan-400/35 bg-cyan-400/15 text-[#22D3EE]"
+                    : "border-white/[0.14] bg-white/[0.06] text-[#CBD5E1]";
 
                 return (
-                  <div
+                  <button
                     key={student.key}
-                    className="glass-subcard flex items-center justify-between gap-3 px-3 py-2.5"
+                    type="button"
+                    onClick={() => setSelectedStudentSummary(student)}
+                    className="group flex w-full items-center justify-between gap-3 rounded-xl border border-white/[0.12] bg-[#182442]/70 px-3 py-2.5 text-left transition-all hover:border-white/[0.2] hover:bg-white/[0.06]"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       <span
@@ -1496,17 +1695,18 @@ export function DeanOverviewView({
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           {student.studentName === "UNREGISTERED" ? (
-                            <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                            <span className="rounded border border-amber-400/35 bg-amber-400/15 px-1.5 py-0.5 text-[11px] font-semibold text-[#FBBF24]">
                               UNREGISTERED
                             </span>
                           ) : (
-                            <span className="truncate text-xs font-semibold text-[#F8FAFC]">
+                            <span className="truncate text-xs font-semibold text-[#F8FAFC] group-hover:text-white">
                               {student.studentName}
                             </span>
                           )}
-                          <span className="shrink-0 rounded-md border border-white/[0.08] bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-[#CBD5E1]">
+                          <span className="shrink-0 rounded-md border border-white/[0.12] bg-[#121B33]/85 px-1.5 py-0.5 text-[10px] font-medium text-[#CBD5E1]">
                             {student.department}
                           </span>
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#94A3B8] transition-transform group-hover:translate-x-0.5 group-hover:text-[#A78BFA]" />
                         </div>
                         <div className="mt-0.5 font-mono text-[11px] text-[#94A3B8]">
                           {student.regNo}
@@ -1515,7 +1715,15 @@ export function DeanOverviewView({
                     </div>
 
                     <div className="shrink-0 text-right">
-                      <span className="inline-flex items-center rounded-full border border-violet-500/30 bg-violet-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-violet-300">
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                          student.daysLate >= 3
+                            ? "border-rose-400/35 bg-rose-400/15 text-[#FB7185]"
+                            : student.daysLate === 2
+                            ? "border-amber-400/35 bg-amber-400/15 text-[#FBBF24]"
+                            : "border-violet-400/35 bg-violet-400/15 text-[#A78BFA]"
+                        }`}
+                      >
                         {student.daysLate}{" "}
                         {student.daysLate === 1 ? "day" : "days"}
                       </span>
@@ -1526,122 +1734,216 @@ export function DeanOverviewView({
                         }
                       </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
           )}
         </div>
 
-        {/* Entry Mode Breakdown Donut */}
-        <div className="bw-card lg:col-span-3 p-5 flex flex-col justify-between">
-          <div className="mb-3 flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/15 text-emerald-400">
-              <PieChart className="h-4 w-4" />
+        {/* Department Contribution Donut */}
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 lg:col-span-3 p-5 flex flex-col justify-between">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-sky-400/30 bg-sky-400/15 text-[#38BDF8]">
+                <PieChart className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[#F8FAFC]">
+                  Department Contribution
+                </h2>
+                <p className="text-xs text-[#94A3B8]">
+                  Share of total late arrivals
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-sm font-semibold text-[#F8FAFC]">
-                Entry Mode Split
-              </h2>
-              <p className="text-xs text-[#94A3B8]">Scan vs manual log</p>
-            </div>
+            {department !== "all" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDepartment("all");
+                  setSpotlightDept(null);
+                }}
+                className="btn-white h-6 px-2 text-[11px]"
+              >
+                All
+              </button>
+            )}
           </div>
 
           {(() => {
-            const { qr, noId, damagedQr } = trendData.reasons;
-            const total = qr + noId + damagedQr;
-            const r = 44;
+            const activeDepts = deptEntries.filter(([, count]) => count > 0);
+            const r = 50;
             const circumference = 2 * Math.PI * r;
-            const segments = [
-              { label: "QR Scan", count: qr, color: "#10B981" },
-              { label: "No ID Card", count: noId, color: "#F59E0B" },
-              { label: "Damaged QR", count: damagedQr, color: "#EF4444" },
-            ];
+            const sliceGap =
+              activeDepts.length > 1
+                ? Math.min(2, (circumference * 0.35) / activeDepts.length)
+                : 0;
+            const usableCircumference =
+              circumference - activeDepts.length * sliceGap;
+
+            const spotlightEntry =
+              (spotlightDept &&
+                activeDepts.find(([d]) => d === spotlightDept)) ||
+              (department !== "all" &&
+                activeDepts.find(([d]) => d === department)) ||
+              activeDepts[0] ||
+              null;
+
+            const spotlightName = spotlightEntry?.[0] || null;
+            const spotlightCount = spotlightEntry?.[1] || 0;
+            const spotlightPct =
+              totalDeptCount > 0 && spotlightEntry
+                ? Math.round((spotlightCount / totalDeptCount) * 100)
+                : 0;
+
             let accOffset = 0;
 
             return (
               <div className="flex flex-1 flex-col items-center justify-between gap-3">
-                <div className="relative flex h-28 w-28 items-center justify-center">
+                <div className="relative flex h-36 w-36 items-center justify-center">
                   <svg
-                    viewBox="0 0 116 116"
-                    className="h-28 w-28 -rotate-90"
+                    viewBox="0 0 140 140"
+                    className="h-36 w-36 -rotate-90"
                     role="img"
-                    aria-label="Entry mode breakdown donut chart"
+                    aria-label="Department contribution donut chart"
+                    onMouseLeave={() => setSpotlightDept(null)}
                   >
                     <circle
-                      cx={58}
-                      cy={58}
+                      cx={70}
+                      cy={70}
                       r={r}
                       fill="none"
-                      stroke="rgba(255,255,255,0.08)"
-                      strokeWidth={11}
+                      stroke="rgba(255,255,255,0.1)"
+                      strokeWidth={14}
                     />
-                    {total > 0 &&
-                      segments.map((seg) => {
-                        if (seg.count <= 0) return null;
-                        const segLen = (seg.count / total) * circumference;
+                    {totalDeptCount > 0 &&
+                      activeDepts.map(([dept, count], idx) => {
+                        const color =
+                          DEPT_BAR_PALETTE[idx % DEPT_BAR_PALETTE.length];
+                        const segLen =
+                          (count / totalDeptCount) * usableCircumference;
                         const dashArray = `${segLen} ${circumference - segLen}`;
                         const dashOffset = -accOffset;
-                        accOffset += segLen;
+                        accOffset += segLen + sliceGap;
+
+                        const isSpotlight = spotlightName === dept;
+                        const isDimmed =
+                          spotlightName !== null && !isSpotlight;
+
                         return (
                           <circle
-                            key={seg.label}
-                            cx={58}
-                            cy={58}
+                            key={dept}
+                            cx={70}
+                            cy={70}
                             r={r}
                             fill="none"
-                            stroke={seg.color}
-                            strokeWidth={11}
+                            stroke={color}
+                            strokeWidth={isSpotlight ? 16 : 13}
                             strokeDasharray={dashArray}
                             strokeDashoffset={dashOffset}
                             strokeLinecap="butt"
+                            opacity={isDimmed ? 0.4 : 1}
+                            className="cursor-pointer transition-all duration-150"
+                            onMouseEnter={() => setSpotlightDept(dept)}
+                            onFocus={() => setSpotlightDept(dept)}
+                            onBlur={() => setSpotlightDept(null)}
+                            onClick={() =>
+                              setDepartment((prev) =>
+                                prev === dept ? "all" : dept
+                              )
+                            }
                           />
                         );
                       })}
                   </svg>
-                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                    <span className="font-mono text-lg font-bold text-[#F8FAFC]">
-                      {total > 0 ? `${Math.round((qr / total) * 100)}%` : "0"}
+                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
+                    <span className="font-mono text-xl font-bold leading-none text-[#F8FAFC]">
+                      {totalDeptCount > 0 && spotlightEntry
+                        ? `${spotlightPct}%`
+                        : "0%"}
                     </span>
-                    <span className="text-[10px] font-medium text-[#94A3B8]">
-                      {total > 0 ? `${total} total` : "No entries"}
+                    <span className="mt-1 max-w-[78px] truncate text-[11px] font-semibold text-[#CBD5E1]">
+                      {spotlightName || "No entries"}
                     </span>
+                    {totalDeptCount > 0 && spotlightEntry && (
+                      <span className="font-mono text-[10px] text-[#94A3B8]">
+                        {spotlightCount}{" "}
+                        {spotlightCount === 1 ? "entry" : "entries"}
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                <div className="w-full space-y-1.5">
-                  {segments.map((seg) => {
-                    const pct =
-                      total > 0 ? Math.round((seg.count / total) * 100) : 0;
-                    return (
-                      <div
-                        key={seg.label}
-                        className="flex items-center justify-between text-xs"
-                      >
-                        <span className="inline-flex items-center gap-2 text-[#CBD5E1]">
+                {activeDepts.length === 0 ? (
+                  <div className="w-full rounded-xl border border-dashed border-white/[0.12] bg-[#182442]/70 py-3 text-center text-xs text-[#94A3B8]">
+                    No department contributions yet.
+                  </div>
+                ) : (
+                  <div className="w-full space-y-1.5">
+                    {activeDepts.map(([dept, count], idx) => {
+                      const color =
+                        DEPT_BAR_PALETTE[idx % DEPT_BAR_PALETTE.length];
+                      const pct =
+                        totalDeptCount > 0
+                          ? Math.round((count / totalDeptCount) * 100)
+                          : 0;
+                      const isActive = spotlightName === dept;
+                      const isFiltered = department === dept;
+
+                      return (
+                        <button
+                          key={dept}
+                          type="button"
+                          onMouseEnter={() => setSpotlightDept(dept)}
+                          onMouseLeave={() => setSpotlightDept(null)}
+                          onFocus={() => setSpotlightDept(dept)}
+                          onBlur={() => setSpotlightDept(null)}
+                          onClick={() =>
+                            setDepartment((prev) =>
+                              prev === dept ? "all" : dept
+                            )
+                          }
+                          className={`flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors ${
+                            isActive || isFiltered
+                              ? "bg-white/[0.08]"
+                              : "hover:bg-white/[0.06]"
+                          }`}
+                        >
                           <span
-                            className="h-2 w-2 rounded-full"
-                            style={{ backgroundColor: seg.color }}
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: color }}
                           />
-                          {seg.label}
-                        </span>
-                        <span className="font-mono text-[#94A3B8]">
-                          <strong className="text-[#F8FAFC]">{seg.count}</strong>{" "}
-                          ({pct}%)
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
+                          <span className="w-12 shrink-0 truncate font-semibold text-[#F8FAFC]">
+                            {dept}
+                          </span>
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.1]">
+                            <div
+                              className="h-full rounded-full transition-all duration-300"
+                              style={{
+                                width: `${Math.max(4, pct)}%`,
+                                backgroundColor: color,
+                              }}
+                            />
+                          </div>
+                          <span className="shrink-0 font-mono text-[11px] text-[#94A3B8]">
+                            <strong className="text-[#F8FAFC]">{count}</strong>{" "}
+                            ({pct}%)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })()}
         </div>
 
         {/* Live Alerts & Insights */}
-        <div className="bw-card lg:col-span-4 p-5 flex flex-col justify-between">
+        <div className="bw-card border-white/[0.12] bg-[#121B33]/85 lg:col-span-4 p-5 flex flex-col justify-between">
           <div className="mb-3.5 flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/25 bg-cyan-500/15 text-cyan-400">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-400/30 bg-cyan-400/15 text-[#22D3EE]">
               <Zap className="h-4 w-4" />
             </div>
             <div>
@@ -1663,8 +1965,8 @@ export function DeanOverviewView({
                     ? Math.round((topDeptCount / totalDeptCount) * 100)
                     : 0;
                 return (
-                  <div className="glass-subcard flex items-start gap-2.5 p-3">
-                    <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#EF4444]" />
+                  <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.12] bg-[#182442]/70 p-3 backdrop-blur-md">
+                    <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#FB7185]" />
                     <div className="text-xs leading-relaxed text-[#CBD5E1]">
                       <span className="font-semibold text-[#F8FAFC]">
                         {topDept}
@@ -1679,8 +1981,8 @@ export function DeanOverviewView({
                 );
               })()
             ) : (
-              <div className="glass-subcard flex items-start gap-2.5 p-3">
-                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#10B981]" />
+              <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.12] bg-[#182442]/70 p-3 backdrop-blur-md">
+                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#34D399]" />
                 <div className="text-xs leading-relaxed text-[#CBD5E1]">
                   No department late-arrival spikes recorded in this window.
                 </div>
@@ -1688,10 +1990,10 @@ export function DeanOverviewView({
             )}
 
             {unregisteredEntryCount > 0 ? (
-              <div className="glass-subcard flex items-start gap-2.5 p-3">
-                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#F59E0B]" />
+              <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.12] bg-[#182442]/70 p-3 backdrop-blur-md">
+                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#FBBF24]" />
                 <div className="text-xs leading-relaxed text-[#CBD5E1]">
-                  <span className="font-mono font-semibold text-amber-300">
+                  <span className="font-mono font-semibold text-[#FBBF24]">
                     {unregisteredEntryCount}
                   </span>{" "}
                   unregistered{" "}
@@ -1700,20 +2002,20 @@ export function DeanOverviewView({
                 </div>
               </div>
             ) : (
-              <div className="glass-subcard flex items-start gap-2.5 p-3">
-                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#10B981]" />
+              <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.12] bg-[#182442]/70 p-3 backdrop-blur-md">
+                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#34D399]" />
                 <div className="text-xs leading-relaxed text-[#CBD5E1]">
                   All students in the current view are verified in the database.
                 </div>
               </div>
             )}
 
-            <div className="glass-subcard flex items-start gap-2.5 p-3">
-              <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#8B5CF6]" />
+            <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.12] bg-[#182442]/70 p-3 backdrop-blur-md">
+              <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#A78BFA]" />
               <div className="text-xs leading-relaxed text-[#CBD5E1]">
                 {kpis.repeatOffenders > 0 && uniqueStudentCount > 0 ? (
                   <>
-                    <span className="font-mono font-semibold text-violet-300">
+                    <span className="font-mono font-semibold text-[#A78BFA]">
                       {kpis.repeatOffenders}
                     </span>{" "}
                     repeat{" "}
@@ -1746,13 +2048,58 @@ export function DeanOverviewView({
               </div>
             </div>
           </div>
+
+          {/* Compact Entry Mode Telemetry Chips */}
+          <div className="mt-3 pt-2.5 border-t border-white/[0.1]">
+            <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[#94A3B8]">
+              <span>Entry Mode Split</span>
+              <span className="font-mono">
+                {trendData.reasons.qr +
+                  trendData.reasons.noId +
+                  trendData.reasons.damagedQr}{" "}
+                total
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {[
+                {
+                  label: "QR Scan",
+                  count: trendData.reasons.qr,
+                  dot: "bg-[#34D399]",
+                },
+                {
+                  label: "No ID Card",
+                  count: trendData.reasons.noId,
+                  dot: "bg-[#FBBF24]",
+                },
+                {
+                  label: "Damaged QR",
+                  count: trendData.reasons.damagedQr,
+                  dot: "bg-[#FB7185]",
+                },
+              ].map((chip) => (
+                <div
+                  key={chip.label}
+                  className="flex flex-col rounded-lg border border-white/[0.12] bg-[#182442]/70 px-2 py-1.5"
+                >
+                  <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#CBD5E1]">
+                    <span className={`h-1.5 w-1.5 rounded-full ${chip.dot}`} />
+                    <span className="truncate">{chip.label}</span>
+                  </span>
+                  <span className="mt-0.5 font-mono text-xs font-semibold text-[#F8FAFC]">
+                    {chip.count}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 
       {/* Filter Toolbar */}
-      <div className="bw-card flex flex-col gap-3 p-3.5 lg:flex-row lg:items-center lg:justify-between">
+      <div className="bw-card border-white/[0.12] bg-[#121B33]/85 flex flex-col gap-3 p-3.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-white/[0.09] bg-[#0A0F1E]/80 p-1">
+          <div className="inline-flex rounded-lg border border-white/[0.13] bg-[#182442]/70 p-1">
             {(
               [
                 ["today", "Today"],
@@ -1774,7 +2121,7 @@ export function DeanOverviewView({
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
                   range === key
                     ? "bg-[#7C3AED] text-white shadow-sm"
-                    : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                    : "text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                 }`}
               >
                 {label}
@@ -1818,8 +2165,8 @@ export function DeanOverviewView({
             onClick={() => setUnregisteredOnly((v) => !v)}
             className={`h-9 rounded-lg border px-3 text-xs font-medium transition-all ${
               unregisteredOnly
-                ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                : "border-white/[0.12] bg-white/[0.04] text-[#CBD5E1] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
+                ? "border-amber-400/40 bg-amber-400/15 text-[#FBBF24]"
+                : "border-white/[0.13] bg-[#182442]/70 text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
             }`}
           >
             Unregistered Only
@@ -1846,15 +2193,15 @@ export function DeanOverviewView({
       </div>
 
       {truncated && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/15 px-4 py-2 text-xs font-medium text-amber-200 backdrop-blur-md">
+        <div className="rounded-xl border border-amber-400/35 bg-amber-400/15 px-4 py-2 text-xs font-medium text-amber-200 backdrop-blur-md">
           Showing the latest 2,500 records. Narrow the date range or department filter to inspect older entries.
         </div>
       )}
 
       {/* Attendance Data Table */}
-      <div className="bw-card overflow-hidden">
+      <div className="bw-card border-white/[0.12] bg-[#121B33]/85 overflow-hidden">
         {isGrouped && !loading && groupedStudents.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0A0F1E]/75 px-4 py-2 text-[11px] text-[#94A3B8]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.12] bg-[#182442]/70 px-4 py-2 text-[11px] text-[#CBD5E1]">
             <span>
               <strong className="font-semibold text-[#F8FAFC]">
                 {groupedStudents.length}
@@ -1869,7 +2216,7 @@ export function DeanOverviewView({
           {isGrouped ? (
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
+                <tr className="border-b border-white/[0.13] bg-[#182442]/70 text-[#CBD5E1]">
                   <th className="px-4 py-3 font-medium">Register No</th>
                   <th className="px-4 py-3 font-medium">Student Name</th>
                   <th className="px-4 py-3 font-medium">Department</th>
@@ -1881,7 +2228,7 @@ export function DeanOverviewView({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.06]">
+              <tbody className="divide-y divide-white/[0.08]">
                 {loading ? (
                   <tr>
                     <td
@@ -1911,8 +2258,8 @@ export function DeanOverviewView({
                       <Fragment key={group.key}>
                         <tr
                           onClick={() => toggleExpand(group.key)}
-                          className={`cursor-pointer transition-colors hover:bg-white/[0.04] ${
-                            isExpanded ? "bg-white/[0.05]" : ""
+                          className={`cursor-pointer transition-colors hover:bg-white/[0.06] ${
+                            isExpanded ? "bg-white/[0.06]" : ""
                           }`}
                         >
                           <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#F8FAFC]">
@@ -1927,7 +2274,7 @@ export function DeanOverviewView({
                               className="inline-flex items-center gap-2 text-left"
                             >
                               {isExpanded ? (
-                                <ChevronDown className="h-3.5 w-3.5 text-[#8B5CF6]" />
+                                <ChevronDown className="h-3.5 w-3.5 text-[#A78BFA]" />
                               ) : (
                                 <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8]" />
                               )}
@@ -1938,7 +2285,7 @@ export function DeanOverviewView({
                             <div className="flex flex-wrap items-center gap-1.5">
                               {isUnregistered ? (
                                 <>
-                                  <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold text-amber-300">
+                                  <span className="rounded border border-amber-400/35 bg-amber-400/15 px-1.5 py-0.5 text-xs font-semibold text-[#FBBF24]">
                                     UNREGISTERED
                                   </span>
                                   {role === "SUPER_ADMIN" && (
@@ -1951,7 +2298,7 @@ export function DeanOverviewView({
                                       }}
                                       className="inline-flex items-center gap-1 rounded-md border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.12]"
                                     >
-                                      <UserPlus className="h-3 w-3 text-[#8B5CF6]" />
+                                      <UserPlus className="h-3 w-3 text-[#A78BFA]" />
                                       <span>Add to DB</span>
                                     </button>
                                   )}
@@ -1960,7 +2307,7 @@ export function DeanOverviewView({
                                 <span>{group.studentName}</span>
                               )}
                               {manualCount > 0 && (
-                                <span className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
+                                <span className="rounded border border-white/[0.14] bg-[#182442]/70 px-1.5 py-0.5 text-[11px] font-medium text-[#E2E8F0]">
                                   {manualCount} Manual
                                 </span>
                               )}
@@ -1976,8 +2323,8 @@ export function DeanOverviewView({
                             <span
                               className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
                                 group.daysLate >= 3
-                                  ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
-                                  : "border-white/[0.1] bg-white/[0.05] text-[#CBD5E1]"
+                                  ? "border-amber-400/35 bg-amber-400/15 text-[#FBBF24]"
+                                  : "border-white/[0.14] bg-[#182442]/70 text-[#CBD5E1]"
                               }`}
                             >
                               <span className="font-mono font-semibold">
@@ -2022,7 +2369,7 @@ export function DeanOverviewView({
           ) : (
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
+                <tr className="border-b border-white/[0.13] bg-[#182442]/70 text-[#CBD5E1]">
                   <th className="px-4 py-3 font-medium">Date &amp; Time</th>
                   <th className="px-4 py-3 font-medium">Register No</th>
                   <th className="px-4 py-3 font-medium">Student Name</th>
@@ -2034,7 +2381,7 @@ export function DeanOverviewView({
                   <th className="px-4 py-3 font-medium text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.06]">
+              <tbody className="divide-y divide-white/[0.08]">
                 {loading ? (
                   <tr>
                     <td
@@ -2060,7 +2407,7 @@ export function DeanOverviewView({
                     return (
                       <tr
                         key={entry.id}
-                        className="transition-colors hover:bg-white/[0.04]"
+                        className="transition-colors hover:bg-white/[0.06]"
                       >
                         <td className="whitespace-nowrap px-4 py-3 font-mono text-[#94A3B8]">
                           {entry.dateKey} ·{" "}
@@ -2073,7 +2420,7 @@ export function DeanOverviewView({
                           <div className="flex flex-wrap items-center gap-1.5">
                             {isUnregistered ? (
                               <>
-                                <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold text-amber-300">
+                                <span className="rounded border border-amber-400/35 bg-amber-400/15 px-1.5 py-0.5 text-xs font-semibold text-[#FBBF24]">
                                   UNREGISTERED
                                 </span>
                                 {role === "SUPER_ADMIN" && (
@@ -2085,7 +2432,7 @@ export function DeanOverviewView({
                                     }}
                                     className="inline-flex items-center gap-1 rounded-md border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.12]"
                                   >
-                                    <UserPlus className="h-3 w-3 text-[#8B5CF6]" />
+                                    <UserPlus className="h-3 w-3 text-[#A78BFA]" />
                                     <span>Add to DB</span>
                                   </button>
                                 )}
@@ -2094,12 +2441,12 @@ export function DeanOverviewView({
                               <span>{entry.studentName}</span>
                             )}
                             {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
-                              <span className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
+                              <span className="rounded border border-white/[0.14] bg-[#182442]/70 px-1.5 py-0.5 text-[11px] font-medium text-[#E2E8F0]">
                                 {formatEntryReason(entry.entryReason)}
                               </span>
                             )}
                             {(entry.repeatCount ?? 0) >= 3 && (
-                              <span className="rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                              <span className="rounded-full border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-[#FBBF24]">
                                 {entry.repeatCount}x
                               </span>
                             )}
@@ -2118,7 +2465,7 @@ export function DeanOverviewView({
                           <button
                             type="button"
                             onClick={() => requestDeleteEntry(entry)}
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-[#EF4444] transition-colors hover:bg-rose-500/15 hover:text-rose-300"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-[#FB7185] transition-colors hover:bg-rose-400/15 hover:text-rose-200"
                             title="Delete record"
                             aria-label={`Delete late entry for ${entry.regNo}`}
                           >
@@ -2134,6 +2481,345 @@ export function DeanOverviewView({
           )}
         </div>
       </div>
+
+      {/* Dean Student Late-Attendance Dossier Popup Modal */}
+      {activeDossierSummary &&
+        !confirmState &&
+        (() => {
+          const summary = activeDossierSummary;
+          const dossierRangeLabel =
+            topStudentsRange === "7d" ? "Last 7 Days" : "Last 30 Days";
+
+          const riskInfo =
+            summary.daysLate >= 3
+              ? {
+                  label: "Repeat Offender",
+                  badgeClass:
+                    "border-rose-400/35 bg-rose-400/15 text-[#FB7185]",
+                  Icon: ShieldAlert,
+                }
+              : summary.daysLate === 2
+              ? {
+                  label: "Watchlist",
+                  badgeClass:
+                    "border-amber-400/35 bg-amber-400/15 text-[#FBBF24]",
+                  Icon: AlertTriangle,
+                }
+              : {
+                  label: "Single Incident",
+                  badgeClass:
+                    "border-cyan-400/35 bg-cyan-400/15 text-[#22D3EE]",
+                  Icon: CheckCircle2,
+                };
+
+          let worstEntry = summary.entries[0];
+          let earliestArrivalEntry = summary.entries[0];
+          let latestArrivalEntry = summary.entries[0];
+          let earliestSec = Infinity;
+          let latestSec = -1;
+
+          for (const e of summary.entries) {
+            if (e.minutesLate > (worstEntry?.minutesLate ?? -1)) {
+              worstEntry = e;
+            }
+            const ist = getISTParts(new Date(e.timestamp));
+            const todSec = ist.hour * 3600 + ist.minute * 60 + ist.second;
+            if (todSec < earliestSec) {
+              earliestSec = todSec;
+              earliestArrivalEntry = e;
+            }
+            if (todSec > latestSec) {
+              latestSec = todSec;
+              latestArrivalEntry = e;
+            }
+          }
+
+          const earliestTime = earliestArrivalEntry
+            ? getISTParts(new Date(earliestArrivalEntry.timestamp)).timeFormatted
+            : "—";
+          const latestTime = latestArrivalEntry
+            ? getISTParts(new Date(latestArrivalEntry.timestamp)).timeFormatted
+            : "—";
+
+          const manualCount =
+            summary.reasonCounts.noId + summary.reasonCounts.damagedQr;
+
+          const advisories: string[] = [];
+          if (summary.daysLate >= 3) {
+            advisories.push(
+              `High repeat frequency (${summary.daysLate} late days in ${dossierRangeLabel}). Recommended: departmental counseling & formal attendance warning.`
+            );
+          } else if (summary.daysLate === 2) {
+            advisories.push(
+              `Approaching repeat-offender threshold (2 late days in ${dossierRangeLabel}). Monitor subsequent morning arrivals.`
+            );
+          } else if (summary.avgMinutesLate <= 15) {
+            advisories.push(
+              `Minor single delay (${formatLateDuration(summary.avgMinutesLate)} average). No formal escalation required.`
+            );
+          } else {
+            advisories.push(
+              `Single late arrival with ${formatLateDuration(summary.avgMinutesLate)} delay. Keep on routine monitoring.`
+            );
+          }
+
+          if (manualCount >= 2) {
+            advisories.push(
+              `${manualCount} manual overrides logged (No ID Card: ${summary.reasonCounts.noId}, Damaged QR: ${summary.reasonCounts.damagedQr}). Recommended: verify ID card status or issue replacement QR badge.`
+            );
+          }
+
+          const RiskIcon = riskInfo.Icon;
+
+          return (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-4 backdrop-blur-md"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  setSelectedStudentSummary(null);
+                }
+              }}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="dean-student-dossier-title"
+                className="bw-card flex max-h-[calc(100vh-2rem)] w-full max-w-2xl flex-col overflow-hidden border-white/[0.14] bg-[#121B33]/95"
+              >
+                {/* 1. Student Header */}
+                <div className="flex shrink-0 items-start justify-between gap-3 border-b border-white/[0.12] bg-[#182442]/70 px-5 py-4">
+                  <div className="flex min-w-0 items-center gap-3.5">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-violet-400/35 bg-violet-400/15 font-mono text-sm font-bold text-[#A78BFA]">
+                      {getStudentInitials(summary.studentName)}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {summary.studentName === "UNREGISTERED" ? (
+                          <span
+                            id="dean-student-dossier-title"
+                            className="rounded border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-sm font-semibold text-[#FBBF24]"
+                          >
+                            UNREGISTERED
+                          </span>
+                        ) : (
+                          <h3
+                            id="dean-student-dossier-title"
+                            className="truncate text-base font-semibold text-[#F8FAFC]"
+                          >
+                            {summary.studentName}
+                          </h3>
+                        )}
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${riskInfo.badgeClass}`}
+                        >
+                          <RiskIcon className="h-3 w-3" />
+                          <span>{riskInfo.label}</span>
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="font-mono font-medium text-[#CBD5E1]">
+                          {summary.regNo}
+                        </span>
+                        <span className="text-[#64748B]">·</span>
+                        <span className="rounded-md border border-white/[0.13] bg-[#121B33]/85 px-2 py-0.5 text-[11px] font-medium text-[#E2E8F0]">
+                          {summary.department}
+                        </span>
+                        <span className="rounded-md border border-white/[0.13] bg-[#121B33]/85 px-2 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
+                          {formatYearLabel(summary.yearOfStudy)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStudentSummary(null)}
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.05] text-[#CBD5E1] transition-colors hover:bg-white/[0.1] hover:text-[#F8FAFC]"
+                    aria-label="Close student dossier"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                  {/* 2. 4-Card Executive Metrics Grid */}
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-xl border border-white/[0.12] bg-[#182442]/70 p-3">
+                      <span className="text-[11px] font-medium text-[#94A3B8]">
+                        Late Days
+                      </span>
+                      <p className="mt-1 font-mono text-lg font-bold text-[#F8FAFC]">
+                        {summary.daysLate}{" "}
+                        <span className="text-xs font-medium text-[#CBD5E1]">
+                          {summary.daysLate === 1 ? "day" : "days"}
+                        </span>
+                      </p>
+                      <span className="text-[10px] text-[#94A3B8]">
+                        in {dossierRangeLabel}
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl border border-white/[0.12] bg-[#182442]/70 p-3">
+                      <span className="text-[11px] font-medium text-[#94A3B8]">
+                        Average Delay
+                      </span>
+                      <p className="mt-1 font-mono text-lg font-bold text-[#38BDF8]">
+                        {formatLateDuration(summary.avgMinutesLate)}
+                      </p>
+                      <span className="text-[10px] text-[#94A3B8]">
+                        across {summary.entries.length}{" "}
+                        {summary.entries.length === 1 ? "entry" : "entries"}
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl border border-white/[0.12] bg-[#182442]/70 p-3">
+                      <span className="text-[11px] font-medium text-[#94A3B8]">
+                        Worst Delay
+                      </span>
+                      <p className="mt-1 font-mono text-lg font-bold text-[#FB7185]">
+                        {worstEntry
+                          ? formatLateDuration(worstEntry.minutesLate)
+                          : "—"}
+                      </p>
+                      <span className="font-mono text-[10px] text-[#94A3B8]">
+                        {worstEntry
+                          ? formatShortIstDate(worstEntry.dateKey)
+                          : "—"}
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl border border-white/[0.12] bg-[#182442]/70 p-3">
+                      <span className="text-[11px] font-medium text-[#94A3B8]">
+                        Total Time Lost
+                      </span>
+                      <p className="mt-1 font-mono text-lg font-bold text-[#A78BFA]">
+                        {formatLateDuration(summary.totalMinutesLate)}
+                      </p>
+                      <span className="text-[10px] text-[#94A3B8]">
+                        cumulative delay
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 3. Behavioral Pattern & Dean Advisory Strip */}
+                  <div className="rounded-xl border border-white/[0.12] bg-[#182442]/70 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 text-[#CBD5E1]">
+                        <Clock className="h-3.5 w-3.5 text-[#22D3EE]" />
+                        <span>
+                          Arrival spread (IST):{" "}
+                          <strong className="font-mono text-[#F8FAFC]">
+                            {earliestTime}
+                          </strong>{" "}
+                          to{" "}
+                          <strong className="font-mono text-[#F8FAFC]">
+                            {latestTime}
+                          </strong>
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-md border border-emerald-400/30 bg-emerald-400/15 px-2 py-0.5 font-mono text-[11px] font-medium text-[#34D399]">
+                          QR Scan: {summary.reasonCounts.qr}
+                        </span>
+                        <span className="rounded-md border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 font-mono text-[11px] font-medium text-[#FBBF24]">
+                          No ID Card: {summary.reasonCounts.noId}
+                        </span>
+                        <span className="rounded-md border border-rose-400/35 bg-rose-400/15 px-2 py-0.5 font-mono text-[11px] font-medium text-[#FB7185]">
+                          Damaged QR: {summary.reasonCounts.damagedQr}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="border-t border-white/[0.08] pt-2 text-xs leading-relaxed text-[#E2E8F0] space-y-1">
+                      {advisories.map((msg, i) => (
+                        <p key={i}>{msg}</p>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 4. Chronological Late Dates Timeline */}
+                  <div>
+                    <div className="mb-2 flex items-center justify-between text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#F8FAFC]">
+                        <Calendar className="h-3.5 w-3.5 text-[#A78BFA]" />
+                        <span>Late Dates Timeline</span>
+                      </span>
+                      <span className="font-mono text-[11px] text-[#94A3B8]">
+                        {summary.entries.length}{" "}
+                        {summary.entries.length === 1 ? "record" : "records"}
+                      </span>
+                    </div>
+
+                    <div className="max-h-56 overflow-y-auto rounded-xl border border-white/[0.12] bg-[#182442]/70 divide-y divide-white/[0.08]">
+                      {summary.entries.map((entry) => {
+                        const ist = getISTParts(new Date(entry.timestamp));
+
+                        return (
+                          <div
+                            key={entry.id}
+                            className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs transition-colors hover:bg-white/[0.06]"
+                          >
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <span className="font-mono font-medium text-[#F8FAFC]">
+                                {formatShortIstDate(entry.dateKey, true)}
+                              </span>
+                              <span className="font-mono text-[#94A3B8]">
+                                {ist.timeFormatted}
+                              </span>
+                              <span
+                                className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${getDossierReasonPillClass(
+                                  entry.entryReason
+                                )}`}
+                              >
+                                {formatEntryReason(entry.entryReason)}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-3">
+                              <span className="font-mono font-semibold text-[#F8FAFC]">
+                                {formatLateDuration(entry.minutesLate)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => requestDeleteEntry(entry)}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#FB7185] transition-colors hover:bg-rose-400/15 hover:text-rose-200"
+                                title={`Delete entry from ${entry.dateKey}`}
+                                aria-label={`Delete late entry for ${summary.regNo} on ${entry.dateKey}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 5. Modal Footer */}
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/[0.12] bg-[#182442]/70 px-5 py-3.5">
+                  <button
+                    type="button"
+                    onClick={() => handleExportStudentCsv(summary)}
+                    className="btn-black inline-flex h-9 items-center gap-2 px-3.5 text-xs"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export Student CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStudentSummary(null)}
+                    className="btn-white h-9 px-4 text-xs"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       {resolvingEntry && !confirmState && (
         <div

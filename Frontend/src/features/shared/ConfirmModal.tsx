@@ -71,7 +71,7 @@ export function ConfirmModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#070B14]/70 backdrop-blur-md p-4"
       onClick={(e) => {
         if (!loading && e.target === e.currentTarget) {
           onCancel();
@@ -91,7 +91,7 @@ export function ConfirmModal({
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
               destructive
                 ? "border-rose-500/30 bg-rose-500/15 text-rose-400"
-                : "border-white/[0.12] bg-white/[0.06] text-[#8B5CF6]"
+                : "border-white/[0.14] bg-white/[0.08] text-[#A78BFA]"
             }`}
           >
             <AlertTriangle className="h-4 w-4" />

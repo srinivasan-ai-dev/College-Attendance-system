@@ -1638,7 +1638,7 @@ export function ScannerView({
     <div className="mx-auto max-w-[1200px] px-3 py-3 sm:px-6 sm:py-6 space-y-3 sm:space-y-4">
       <div className="bw-card grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:items-center sm:justify-between p-3.5">
         <div className="flex items-center gap-2 text-xs font-mono font-medium text-[#F8FAFC]">
-          <Clock className="h-3.5 w-3.5 text-[#06B6D4] shrink-0" />
+          <Clock className="h-3.5 w-3.5 text-[#22D3EE] shrink-0" />
           <span className="truncate">
             <IstClock
               initialDateKey={todayDateKey}
@@ -1658,7 +1658,7 @@ export function ScannerView({
 
         <div className="flex flex-wrap items-center gap-2">
           {isOnline ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#34D399]/35 bg-[#34D399]/15 px-2.5 py-1 text-xs font-medium text-[#34D399]">
               <Wifi className="h-3.5 w-3.5 shrink-0" />
               <span>
                 Online
@@ -1666,7 +1666,7 @@ export function ScannerView({
               </span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#FBBF24]/35 bg-[#FBBF24]/15 px-2.5 py-1 text-xs font-medium text-[#FBBF24]">
               <WifiOff className="h-3.5 w-3.5 shrink-0" />
               <span>Queued: {queuedCount}</span>
             </span>
@@ -1677,7 +1677,7 @@ export function ScannerView({
               type="button"
               onClick={() => void flushOfflineQueue(true)}
               disabled={isSyncing}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0A0F1E]/85 px-3.5 text-xs font-medium text-[#F8FAFC] transition-colors hover:bg-white/[0.1] disabled:opacity-50"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/[0.13] bg-[#131D36]/80 px-3.5 text-xs font-medium text-[#F8FAFC] transition-colors hover:bg-white/[0.06] disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`}
@@ -1688,7 +1688,7 @@ export function ScannerView({
         </div>
 
         <div className="flex items-center justify-end">
-          <span className="glass-subcard border-[#8B5CF6]/35 bg-[#8B5CF6]/15 px-2.5 py-1 text-xs font-mono font-semibold text-[#F8FAFC]">
+          <span className="glass-subcard border-[#A78BFA]/40 bg-[#A78BFA]/15 px-2.5 py-1 text-xs font-mono font-semibold text-[#F8FAFC]">
             Today: {entries.length}
           </span>
         </div>
@@ -1699,20 +1699,20 @@ export function ScannerView({
           role="alert"
           className={`bw-card flex items-center gap-3 px-4 py-3 text-xs sm:text-sm font-medium ${
             toast.type === "success"
-              ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+              ? "border-[#34D399]/35 bg-[#34D399]/15 text-[#34D399]"
               : toast.type === "duplicate"
-              ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
-              : "border-rose-500/30 bg-rose-500/15 text-rose-300"
+              ? "border-[#FBBF24]/35 bg-[#FBBF24]/15 text-[#FBBF24]"
+              : "border-[#FB7185]/35 bg-[#FB7185]/15 text-[#FB7185]"
           }`}
         >
           {toast.type === "success" && (
-            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-300" />
+            <CheckCircle2 className="h-5 w-5 shrink-0 text-[#34D399]" />
           )}
           {toast.type === "duplicate" && (
-            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-300" />
+            <AlertTriangle className="h-5 w-5 shrink-0 text-[#FBBF24]" />
           )}
           {toast.type === "error" && (
-            <XCircle className="h-5 w-5 shrink-0 text-rose-300" />
+            <XCircle className="h-5 w-5 shrink-0 text-[#FB7185]" />
           )}
           <span>{toast.message}</span>
         </div>
@@ -1760,10 +1760,10 @@ export function ScannerView({
           </div>
 
           <div
-            className={`glass-subcard relative overflow-hidden bg-[#070A12] h-[48vh] min-h-[280px] max-h-[420px] flex items-center justify-center transition-colors ${
+            className={`glass-subcard relative overflow-hidden bg-[#090E1A] h-[48vh] min-h-[280px] max-h-[420px] flex items-center justify-center transition-colors ${
               cameraActive
-                ? "border-[#8B5CF6]/60 ring-1 ring-[#06B6D4]/30"
-                : "border-white/[0.1]"
+                ? "border-[#A78BFA]/60 ring-1 ring-[#22D3EE]/35"
+                : "border-white/[0.13]"
             }`}
           >
             <div
@@ -1775,7 +1775,7 @@ export function ScannerView({
 
             {!cameraActive && (
               <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center">
-                <div className="glass-subcard mb-3 flex h-12 w-12 items-center justify-center text-[#94A3B8]">
+                <div className="glass-subcard mb-3 flex h-12 w-12 items-center justify-center border-white/[0.13] bg-[#182442]/75 text-[#CBD5E1]">
                   <Camera className="h-6 w-6" />
                 </div>
                 <p className="text-sm font-semibold text-[#F8FAFC]">
@@ -1787,14 +1787,14 @@ export function ScannerView({
                 </p>
                 {cameraError && (
                   <div className="mt-3 flex flex-col items-center gap-2.5">
-                    <p className="rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-300">
+                    <p className="rounded-lg border border-[#FB7185]/35 bg-[#FB7185]/15 px-3 py-2 text-xs font-medium text-[#FB7185]">
                       {cameraError}
                     </p>
                     <button
                       type="button"
                       onClick={() => void startCameraWithDevice()}
                       disabled={cameraStarting}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0A0F1E]/85 px-4 text-xs font-medium text-[#F8FAFC] transition-colors hover:bg-white/[0.1] disabled:opacity-50"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/[0.13] bg-[#131D36]/80 px-4 text-xs font-medium text-[#F8FAFC] transition-colors hover:bg-white/[0.06] disabled:opacity-50"
                     >
                       <RefreshCw className="h-4 w-4" />
                       <span>Retry Camera</span>
@@ -1807,11 +1807,11 @@ export function ScannerView({
             {cameraActive && (
               <>
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center pb-12">
-                  <div className="relative h-48 w-48 sm:h-60 sm:w-60 rounded-2xl border border-white/15 ring-1 ring-[#8B5CF6]/25">
-                    <span className="absolute -left-px -top-px h-8 w-8 rounded-tl-2xl border-l-[3px] border-t-[3px] border-[#8B5CF6]" />
-                    <span className="absolute -right-px -top-px h-8 w-8 rounded-tr-2xl border-r-[3px] border-t-[3px] border-[#06B6D4]" />
-                    <span className="absolute -bottom-px -left-px h-8 w-8 rounded-bl-2xl border-b-[3px] border-l-[3px] border-[#06B6D4]" />
-                    <span className="absolute -bottom-px -right-px h-8 w-8 rounded-br-2xl border-b-[3px] border-r-[3px] border-[#8B5CF6]" />
+                  <div className="relative h-48 w-48 sm:h-60 sm:w-60 rounded-2xl border border-white/[0.18] ring-1 ring-[#A78BFA]/30">
+                    <span className="absolute -left-px -top-px h-8 w-8 rounded-tl-2xl border-l-[3px] border-t-[3px] border-[#A78BFA]" />
+                    <span className="absolute -right-px -top-px h-8 w-8 rounded-tr-2xl border-r-[3px] border-t-[3px] border-[#22D3EE]" />
+                    <span className="absolute -bottom-px -left-px h-8 w-8 rounded-bl-2xl border-b-[3px] border-l-[3px] border-[#22D3EE]" />
+                    <span className="absolute -bottom-px -right-px h-8 w-8 rounded-br-2xl border-b-[3px] border-r-[3px] border-[#A78BFA]" />
                   </div>
                 </div>
 
@@ -1822,8 +1822,8 @@ export function ScannerView({
                       onClick={toggleTorch}
                       className={`inline-flex min-h-[44px] h-11 items-center gap-1.5 rounded-full border px-4 text-xs font-medium backdrop-blur-md transition-colors ${
                         torchOn
-                          ? "border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/25"
-                          : "border-white/[0.12] bg-[#0A0F1E]/85 text-[#F8FAFC] hover:bg-white/[0.1]"
+                          ? "border-[#FBBF24]/50 bg-[#FBBF24]/20 text-[#FBBF24] hover:bg-[#FBBF24]/25"
+                          : "border-white/[0.13] bg-[#131D36]/80 text-[#F8FAFC] hover:bg-white/[0.06]"
                       }`}
                     >
                       <Flashlight className="h-4 w-4" />
@@ -1835,7 +1835,7 @@ export function ScannerView({
                     <button
                       type="button"
                       onClick={cycleZoom}
-                      className="inline-flex min-h-[44px] h-11 items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0A0F1E]/85 px-4 text-xs font-mono font-medium text-[#F8FAFC] backdrop-blur-md transition-colors hover:bg-white/[0.1]"
+                      className="inline-flex min-h-[44px] h-11 items-center gap-1.5 rounded-full border border-white/[0.13] bg-[#131D36]/80 px-4 text-xs font-mono font-medium text-[#F8FAFC] backdrop-blur-md transition-colors hover:bg-white/[0.06]"
                     >
                       <ZoomIn className="h-4 w-4" />
                       <span>{zoomLevel}x</span>
@@ -1850,7 +1850,7 @@ export function ScannerView({
                           (activeCameraIdx + 1) % cameras.length
                         )
                       }
-                      className="inline-flex min-h-[44px] h-11 items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0A0F1E]/85 px-4 text-xs font-medium text-[#F8FAFC] backdrop-blur-md transition-colors hover:bg-white/[0.1]"
+                      className="inline-flex min-h-[44px] h-11 items-center gap-1.5 rounded-full border border-white/[0.13] bg-[#131D36]/80 px-4 text-xs font-medium text-[#F8FAFC] backdrop-blur-md transition-colors hover:bg-white/[0.06]"
                     >
                       <SwitchCamera className="h-4 w-4" />
                       <span>Switch</span>
@@ -1865,7 +1865,7 @@ export function ScannerView({
         <div className="bw-card lg:col-span-5 p-3.5 sm:p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center gap-2.5">
-              <div className="glass-subcard flex h-9 w-9 shrink-0 items-center justify-center text-[#06B6D4]">
+              <div className="glass-subcard flex h-9 w-9 shrink-0 items-center justify-center border-white/[0.13] bg-[#182442]/75 text-[#22D3EE]">
                 <Keyboard className="h-4 w-4" />
               </div>
               <div>
@@ -1883,7 +1883,7 @@ export function ScannerView({
                 <span className="mb-1.5 block text-xs font-medium text-[#CBD5E1]">
                   Reason for Manual Entry
                 </span>
-                <div className="glass-subcard grid grid-cols-2 gap-1.5 p-1.5">
+                <div className="glass-subcard grid grid-cols-2 gap-1.5 border-white/[0.13] bg-[#182442]/75 p-1.5">
                   {(
                     [
                       ["NO_ID_CARD", "No ID Card"],
@@ -1896,8 +1896,8 @@ export function ScannerView({
                       onClick={() => setManualReason(code)}
                       className={`min-h-[44px] flex items-center justify-center rounded-lg border px-2.5 py-2 text-center text-xs font-medium leading-tight transition-all ${
                         manualReason === code
-                          ? "border-[#8B5CF6] bg-[#8B5CF6]/20 text-[#F8FAFC]"
-                          : "border-white/[0.12] bg-[#0A0F1E]/80 text-[#CBD5E1] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
+                          ? "border-[#A78BFA] bg-[#A78BFA]/20 text-[#F8FAFC]"
+                          : "border-white/[0.13] bg-[#131D36]/80 text-[#CBD5E1] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                       }`}
                     >
                       {label}
@@ -1919,7 +1919,7 @@ export function ScannerView({
               />
 
               {manualPreview && (
-                <div className="glass-subcard border-[#06B6D4]/30 bg-[#06B6D4]/10 px-3 py-2.5 text-xs">
+                <div className="glass-subcard border-[#22D3EE]/35 bg-[#22D3EE]/15 px-3 py-2.5 text-xs">
                   <span className="font-semibold text-[#F8FAFC]">
                     {manualPreview.name}
                   </span>
@@ -1939,7 +1939,7 @@ export function ScannerView({
             </form>
           </div>
 
-          <div className="mt-3.5 border-t border-white/[0.08] pt-3 text-xs text-[#94A3B8]">
+          <div className="mt-3.5 border-t border-white/[0.12] pt-3 text-xs text-[#94A3B8]">
             Offline cache:{" "}
             <span className="font-mono font-semibold text-[#F8FAFC]">
               {Object.keys(byRegNo).length}
@@ -1950,7 +1950,7 @@ export function ScannerView({
       </div>
 
       <div className="bw-card overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.12] px-4 py-3">
           <div>
             <h2 className="text-sm font-semibold text-[#F8FAFC]">
               Today&apos;s Late Entries ({todayDateKey})
@@ -1973,7 +1973,7 @@ export function ScannerView({
         <div className="overflow-x-auto">
           <table className="w-full text-left text-[13px]">
             <thead>
-              <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/75 text-[#94A3B8]">
+              <tr className="border-b border-white/[0.12] bg-[#182442]/75 text-[#CBD5E1]">
                 <th className="px-3 sm:px-4 py-2.5 font-medium">Time</th>
                 <th className="px-3 sm:px-4 py-2.5 font-medium">Register No</th>
                 <th className="px-3 sm:px-4 py-2.5 font-medium">Name</th>
@@ -1983,7 +1983,7 @@ export function ScannerView({
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/[0.07]">
+            <tbody className="divide-y divide-white/[0.1]">
               {entries.length === 0 ? (
                 <tr>
                   <td
@@ -1997,7 +1997,7 @@ export function ScannerView({
                 entries.map((entry) => (
                   <tr
                     key={entry.id}
-                    className="transition-colors hover:bg-white/[0.04]"
+                    className="transition-colors hover:bg-white/[0.06]"
                   >
                     <td className="whitespace-nowrap px-3 sm:px-4 py-3 font-mono text-[#CBD5E1]">
                       {getISTParts(new Date(entry.timestamp)).timeFormatted}
@@ -2008,14 +2008,14 @@ export function ScannerView({
                     <td className="px-3 sm:px-4 py-3 font-medium text-[#F8FAFC]">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {entry.studentName === "UNREGISTERED" ? (
-                          <span className="rounded-md border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-300">
+                          <span className="rounded-md border border-[#FBBF24]/35 bg-[#FBBF24]/15 px-2 py-0.5 text-xs font-semibold text-[#FBBF24]">
                             UNREGISTERED
                           </span>
                         ) : (
                           <span>{entry.studentName}</span>
                         )}
                         {entry.id.startsWith("offline-") && (
-                          <span className="rounded-md border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-300">
+                          <span className="rounded-md border border-[#FBBF24]/35 bg-[#FBBF24]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#FBBF24]">
                             Queued
                           </span>
                         )}
@@ -2026,8 +2026,8 @@ export function ScannerView({
                             title="Tap to change reason (asks confirmation)"
                             className={`inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                               entry.entryReason === "NO_ID_CARD"
-                                ? "border-amber-500/35 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                                : "border-[#8B5CF6]/40 bg-[#8B5CF6]/20 text-[#F8FAFC] hover:bg-[#8B5CF6]/30"
+                                ? "border-[#FBBF24]/40 bg-[#FBBF24]/15 text-[#FBBF24] hover:bg-[#FBBF24]/25"
+                                : "border-[#A78BFA]/45 bg-[#A78BFA]/20 text-[#F8FAFC] hover:bg-[#A78BFA]/30"
                             }`}
                           >
                             <span>

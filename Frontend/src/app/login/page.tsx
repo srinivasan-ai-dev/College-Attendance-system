@@ -124,7 +124,7 @@ export default function LoginPage() {
             <img
               src="/logo.jpg"
               alt="GatePass AU Logo"
-              className="mb-3 h-14 w-14 rounded-2xl border border-white/[0.12] bg-[#0F1629]/80 object-cover shadow-[0_8px_24px_rgba(0,0,0,0.45)]"
+              className="mb-3 h-14 w-14 rounded-2xl border border-white/[0.14] bg-[#151F38]/80 object-cover shadow-[0_10px_28px_rgba(2,6,23,0.45)]"
             />
             <h1 className="text-xl font-semibold tracking-tight text-[#F8FAFC]">
               GatePass AU

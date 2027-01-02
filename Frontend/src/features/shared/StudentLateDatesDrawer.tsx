@@ -37,10 +37,10 @@ export function StudentLateDatesDrawer({
   const { reasonCounts } = summary;
 
   return (
-    <div className="border-l-2 border-[#8B5CF6] bg-[#0A0F1E]/85 px-4 py-3.5 sm:px-6 backdrop-blur-md">
+    <div className="border-l-2 border-[#A78BFA] bg-[#121B33]/85 px-4 py-3.5 sm:px-6 backdrop-blur-md">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2 text-[#CBD5E1]">
-          <Calendar className="h-3.5 w-3.5 text-[#8B5CF6]" />
+          <Calendar className="h-3.5 w-3.5 text-[#A78BFA]" />
           <span className="font-semibold text-[#F8FAFC]">
             {summary.daysLate} {summary.daysLate === 1 ? "date" : "dates"} late
           </span>
@@ -72,14 +72,14 @@ export function StudentLateDatesDrawer({
         )}
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#0F1629]/70 divide-y divide-white/[0.06]">
+      <div className="overflow-hidden rounded-xl border border-white/[0.1] bg-[#182442]/75 divide-y divide-white/[0.08]">
         {summary.entries.map((entry) => {
           const ist = getISTParts(new Date(entry.timestamp));
 
           return (
             <div
               key={entry.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs transition-colors hover:bg-white/[0.04]"
+              className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs transition-colors hover:bg-white/[0.06]"
             >
               <div className="flex flex-wrap items-center gap-2.5">
                 <span className="font-mono font-medium text-[#F8FAFC]">
@@ -105,7 +105,7 @@ export function StudentLateDatesDrawer({
                   <button
                     type="button"
                     onClick={() => onDeleteEntry(entry)}
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#EF4444] transition-colors hover:bg-rose-500/15 hover:text-rose-300"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#FB7185] transition-colors hover:bg-rose-500/15 hover:text-rose-200"
                     title={`Delete entry from ${entry.dateKey}`}
                     aria-label={`Delete late entry for ${summary.regNo} on ${entry.dateKey}`}
                   >
