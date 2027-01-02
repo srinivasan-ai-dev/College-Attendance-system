@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -19,6 +20,8 @@ import {
   RefreshCw,
   BarChart3,
   TrendingUp,
+  ChevronDown,
+  ChevronRight,
 } from "lucide-react";
 import {
   formatEntryReason,
@@ -33,8 +36,14 @@ import {
   writeSwrCache,
 } from "@/lib/apiClient";
 import { downloadCsv, excelText } from "@/lib/csvExport";
+import {
+  buildGroupedCsvPayload,
+  formatShortIstDate,
+  groupEntriesByStudent,
+} from "@/lib/attendanceGrouping";
 import { usePortalBootstrap } from "@/features/shared/PortalBootstrap";
 import { ConfirmModal } from "@/features/shared/ConfirmModal";
+import { StudentLateDatesDrawer } from "@/features/shared/StudentLateDatesDrawer";
 import type { ReportEntry } from "@/features/staff-dashboard/StaffDashboardView";
 
 export interface DeanInitialReport {
@@ -134,6 +143,7 @@ export function DeanOverviewView({
   const [resolvingEntry, setResolvingEntry] = useState<ReportEntry | null>(null);
   const [resolveName, setResolveName] = useState("");
   const [resolving, setResolving] = useState(false);
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
 
   const [confirmState, setConfirmState] = useState<{
     title: string;
@@ -478,8 +488,51 @@ export function DeanOverviewView({
     });
   };
 
+  const isGrouped = range !== "today";
+  const rangeLabel = range === "7d" ? "Last 7 Days" : "Last 30 Days";
+
+  const groupedStudents = useMemo(
+    () =>
+      isGrouped
+        ? groupEntriesByStudent(entries, sortBy === "recent" ? "recent" : "days")
+        : [],
+    [entries, isGrouped, sortBy]
+  );
+
+  useEffect(() => {
+    setExpandedKeys(new Set());
+  }, [range]);
+
+  const toggleExpand = (key: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   const handleExportMasterCsv = () => {
     const todayKey = getISTParts().dateKey;
+    const filterTag = [
+      range,
+      department === "all" ? "all_dept" : department,
+      year === "all" ? "all_yr" : `yr${year}`,
+      unregisteredOnly ? "unreg" : "",
+    ]
+      .filter(Boolean)
+      .join("_");
+
+    if (isGrouped) {
+      const { headers, rows } = buildGroupedCsvPayload(groupedStudents);
+      downloadCsv(
+        `College_Master_Late_Summary_${filterTag}_${todayKey}.csv`,
+        headers,
+        rows
+      );
+      return;
+    }
+
     const headers = [
       "Date",
       "Time (IST)",
@@ -502,14 +555,6 @@ export function DeanOverviewView({
       formatEntryReason(e.entryReason),
       e.repeatCount ?? 1,
     ]);
-    const filterTag = [
-      range,
-      department === "all" ? "all_dept" : department,
-      year === "all" ? "all_yr" : `yr${year}`,
-      unregisteredOnly ? "unreg" : "",
-    ]
-      .filter(Boolean)
-      .join("_");
     downloadCsv(`College_Master_Late_Report_${filterTag}_${todayKey}.csv`, headers, rows);
   };
 
@@ -1149,7 +1194,14 @@ export function DeanOverviewView({
               <button
                 key={key}
                 type="button"
-                onClick={() => setRange(key)}
+                onClick={() => {
+                  if (key !== "today" && range === "today") {
+                    setSortBy("repeats");
+                  } else if (key === "today" && range !== "today") {
+                    setSortBy("recent");
+                  }
+                  setRange(key);
+                }}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
                   range === key
                     ? "bg-[#09090B] text-white"
@@ -1215,7 +1267,11 @@ export function DeanOverviewView({
           <ArrowUpDown className="h-3.5 w-3.5 text-[#3F3F46]" />
           <span>
             Sort:{" "}
-            {sortBy === "recent" ? "Most Recent" : "Highest Repeat Offenders"}
+            {sortBy === "recent"
+              ? "Most Recent"
+              : isGrouped
+                ? "Highest Late Days"
+                : "Highest Repeat Offenders"}
           </span>
         </button>
       </div>
@@ -1227,118 +1283,285 @@ export function DeanOverviewView({
       )}
 
       <div className="bw-card overflow-hidden">
+        {isGrouped && !loading && groupedStudents.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] bg-[#FAFAFA]/80 px-4 py-2 text-[11px] text-[#52525B]">
+            <span>
+              <strong className="font-semibold text-[#09090B]">
+                {groupedStudents.length}
+              </strong>{" "}
+              unique {groupedStudents.length === 1 ? "student" : "students"} ·{" "}
+              {rangeLabel}
+            </span>
+            <span>Click any row to inspect or manage individual late dates</span>
+          </div>
+        )}
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-[13px]">
-            <thead>
-              <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
-                <th className="px-4 py-3 font-medium">Date &amp; Time</th>
-                <th className="px-4 py-3 font-medium">Register No</th>
-                <th className="px-4 py-3 font-medium">Student Name</th>
-                <th className="px-4 py-3 font-medium">Department</th>
-                <th className="px-4 py-3 font-medium">Year</th>
-                <th className="px-4 py-3 font-medium text-right">
-                  Late Duration
-                </th>
-                <th className="px-4 py-3 font-medium text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E5E7EB]">
-              {loading ? (
-                <tr>
-                  <td
-                    colSpan={7}
-                    className="px-4 py-10 text-center text-xs text-[#3F3F46]"
-                  >
-                    Loading college-wide records...
-                  </td>
+          {isGrouped ? (
+            <table className="w-full text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                  <th className="px-4 py-3 font-medium">Register No</th>
+                  <th className="px-4 py-3 font-medium">Student Name</th>
+                  <th className="px-4 py-3 font-medium">Department</th>
+                  <th className="px-4 py-3 font-medium">Year</th>
+                  <th className="px-4 py-3 font-medium">Late Days</th>
+                  <th className="px-4 py-3 font-medium">Last Late</th>
+                  <th className="px-4 py-3 font-medium text-right">
+                    Avg / Total Late
+                  </th>
                 </tr>
-              ) : entries.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={7}
-                    className="px-4 py-10 text-center text-xs text-[#3F3F46]"
-                  >
-                    No late entries found for the selected filters.
-                  </td>
-                </tr>
-              ) : (
-                entries.map((entry) => {
-                  const isUnregistered = entry.studentName === "UNREGISTERED";
-
-                  return (
-                    <tr
-                      key={entry.id}
-                      className="transition-colors hover:bg-[#FAFAFA]"
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {loading ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
                     >
-                      <td className="whitespace-nowrap px-4 py-3 font-mono text-[#3F3F46]">
-                        {entry.dateKey} ·{" "}
-                        {getISTParts(new Date(entry.timestamp)).timeFormatted}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#09090B]">
-                        {entry.regNo}
-                      </td>
-                      <td className="px-4 py-3 font-medium text-[#09090B]">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {isUnregistered ? (
-                            <>
-                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
-                                UNREGISTERED
-                              </span>
-                              {role === "SUPER_ADMIN" && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setResolvingEntry(entry);
-                                    setResolveName("");
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2 py-0.5 text-xs font-medium text-[#09090B] hover:bg-[#FAFAFA]"
-                                >
-                                  <UserPlus className="h-3 w-3" />
-                                  <span>Add to DB</span>
-                                </button>
-                              )}
-                            </>
-                          ) : (
-                            <span>{entry.studentName}</span>
-                          )}
-                          {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
-                            <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#3F3F46]">
-                              {formatEntryReason(entry.entryReason)}
-                            </span>
-                          )}
-                          {(entry.repeatCount ?? 0) >= 3 && (
-                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                              {entry.repeatCount}x
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 font-medium text-[#09090B]">
-                        {entry.department}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
-                        {formatYearLabel(entry.yearOfStudy)}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">
-                        {formatLateDuration(entry.minutesLate)}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => requestDeleteEntry(entry)}
-                          className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-red-500 hover:bg-red-50 hover:text-red-700"
-                          title="Delete record"
-                          aria-label={`Delete late entry for ${entry.regNo}`}
+                      Loading college-wide records...
+                    </td>
+                  </tr>
+                ) : groupedStudents.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                    >
+                      No late entries found for the selected filters.
+                    </td>
+                  </tr>
+                ) : (
+                  groupedStudents.map((group) => {
+                    const isUnregistered = group.studentName === "UNREGISTERED";
+                    const isExpanded = expandedKeys.has(group.key);
+                    const manualCount =
+                      group.reasonCounts.noId + group.reasonCounts.damagedQr;
+
+                    return (
+                      <Fragment key={group.key}>
+                        <tr
+                          onClick={() => toggleExpand(group.key)}
+                          className={`cursor-pointer transition-colors hover:bg-[#FAFAFA] ${
+                            isExpanded ? "bg-[#FAFAFA]" : ""
+                          }`}
                         >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                          <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#09090B]">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleExpand(group.key);
+                              }}
+                              aria-expanded={isExpanded}
+                              aria-label={`Toggle late dates for ${group.studentName}`}
+                              className="inline-flex items-center gap-2 text-left"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="h-3.5 w-3.5 text-[#09090B]" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 text-[#71717A]" />
+                              )}
+                              <span>{group.regNo}</span>
+                            </button>
+                          </td>
+                          <td className="px-4 py-3 font-medium text-[#09090B]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isUnregistered ? (
+                                <>
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                                    UNREGISTERED
+                                  </span>
+                                  {role === "SUPER_ADMIN" && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setResolvingEntry(group.entries[0]);
+                                        setResolveName("");
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2 py-0.5 text-xs font-medium text-[#09090B] hover:bg-[#FAFAFA]"
+                                    >
+                                      <UserPlus className="h-3 w-3" />
+                                      <span>Add to DB</span>
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <span>{group.studentName}</span>
+                              )}
+                              {manualCount > 0 && (
+                                <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#52525B]">
+                                  {manualCount} Manual
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-medium text-[#09090B]">
+                            {group.department}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
+                            {formatYearLabel(group.yearOfStudy)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                                group.daysLate >= 3
+                                  ? "border-amber-200 bg-amber-100 text-amber-900"
+                                  : "border-[#E5E7EB] bg-[#F4F4F5] text-[#09090B]"
+                              }`}
+                            >
+                              <span className="font-mono font-semibold">
+                                {group.daysLate}
+                              </span>
+                              <span>{group.daysLate === 1 ? "day" : "days"}</span>
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                            {formatShortIstDate(group.latestDateKey)} ·{" "}
+                            {
+                              getISTParts(new Date(group.latestTimestamp))
+                                .timeFormatted
+                            }
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            <div className="font-mono font-medium text-[#09090B]">
+                              {formatLateDuration(group.avgMinutesLate)} avg
+                            </div>
+                            <div className="font-mono text-[11px] text-[#71717A]">
+                              Total {formatLateDuration(group.totalMinutesLate)}
+                            </div>
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr>
+                            <td colSpan={7} className="p-0">
+                              <StudentLateDatesDrawer
+                                summary={group}
+                                rangeLabel={rangeLabel}
+                                onDeleteEntry={requestDeleteEntry}
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                  <th className="px-4 py-3 font-medium">Date &amp; Time</th>
+                  <th className="px-4 py-3 font-medium">Register No</th>
+                  <th className="px-4 py-3 font-medium">Student Name</th>
+                  <th className="px-4 py-3 font-medium">Department</th>
+                  <th className="px-4 py-3 font-medium">Year</th>
+                  <th className="px-4 py-3 font-medium text-right">
+                    Late Duration
+                  </th>
+                  <th className="px-4 py-3 font-medium text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {loading ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                    >
+                      Loading college-wide records...
+                    </td>
+                  </tr>
+                ) : entries.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                    >
+                      No late entries found for the selected filters.
+                    </td>
+                  </tr>
+                ) : (
+                  entries.map((entry) => {
+                    const isUnregistered = entry.studentName === "UNREGISTERED";
+
+                    return (
+                      <tr
+                        key={entry.id}
+                        className="transition-colors hover:bg-[#FAFAFA]"
+                      >
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-[#3F3F46]">
+                          {entry.dateKey} ·{" "}
+                          {getISTParts(new Date(entry.timestamp)).timeFormatted}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#09090B]">
+                          {entry.regNo}
+                        </td>
+                        <td className="px-4 py-3 font-medium text-[#09090B]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isUnregistered ? (
+                              <>
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                                  UNREGISTERED
+                                </span>
+                                {role === "SUPER_ADMIN" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setResolvingEntry(entry);
+                                      setResolveName("");
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2 py-0.5 text-xs font-medium text-[#09090B] hover:bg-[#FAFAFA]"
+                                  >
+                                    <UserPlus className="h-3 w-3" />
+                                    <span>Add to DB</span>
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <span>{entry.studentName}</span>
+                            )}
+                            {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
+                              <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#3F3F46]">
+                                {formatEntryReason(entry.entryReason)}
+                              </span>
+                            )}
+                            {(entry.repeatCount ?? 0) >= 3 && (
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                {entry.repeatCount}x
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 font-medium text-[#09090B]">
+                          {entry.department}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
+                          {formatYearLabel(entry.yearOfStudy)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">
+                          {formatLateDuration(entry.minutesLate)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => requestDeleteEntry(entry)}
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-red-500 hover:bg-red-50 hover:text-red-700"
+                            title="Delete record"
+                            aria-label={`Delete late entry for ${entry.regNo}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
 

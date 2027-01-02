@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Download, Search, Users, AlertCircle, Clock, X, RefreshCw } from "lucide-react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Download, Search, Users, AlertCircle, Clock, X, RefreshCw, ArrowUpDown, ChevronDown, ChevronRight } from "lucide-react";
 import {
   formatEntryReason,
   formatLateDuration,
@@ -15,6 +15,12 @@ import {
   writeSwrCache,
 } from "@/lib/apiClient";
 import { downloadCsv, excelText } from "@/lib/csvExport";
+import {
+  buildGroupedCsvPayload,
+  formatShortIstDate,
+  groupEntriesByStudent,
+} from "@/lib/attendanceGrouping";
+import { StudentLateDatesDrawer } from "@/features/shared/StudentLateDatesDrawer";
 import { usePortalBootstrap } from "@/features/shared/PortalBootstrap";
 
 export interface ReportEntry {
@@ -62,6 +68,8 @@ export function StaffDashboardView({
   const [range, setRange] = useState<DateRange>("today");
   const [year, setYear] = useState<YearFilter>("all");
   const [search, setSearch] = useState("");
+  const [groupedSort, setGroupedSort] = useState<"days" | "recent">("days");
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [entries, setEntries] = useState<ReportEntry[]>(
     initialReport?.entries || []
   );
@@ -315,8 +323,41 @@ export function StaffDashboardView({
     };
   }, [fetchReport]);
 
+  const isGrouped = range !== "today";
+  const rangeLabel = range === "7d" ? "Last 7 Days" : "Last 30 Days";
+
+  const groupedStudents = useMemo(
+    () => (isGrouped ? groupEntriesByStudent(entries, groupedSort) : []),
+    [entries, groupedSort, isGrouped]
+  );
+
+  useEffect(() => {
+    setExpandedKeys(new Set());
+  }, [range]);
+
+  const toggleExpand = (key: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   const handleExportCsv = () => {
     const todayKey = getISTParts().dateKey;
+    const yrTag = year === "all" ? "all_yr" : `yr${year}`;
+
+    if (isGrouped) {
+      const { headers, rows } = buildGroupedCsvPayload(groupedStudents);
+      downloadCsv(
+        `${selectedDept}_Late_Summary_${range}_${yrTag}_${todayKey}.csv`,
+        headers,
+        rows
+      );
+      return;
+    }
+
     const headers = [
       "Date",
       "Time (IST)",
@@ -340,7 +381,7 @@ export function StaffDashboardView({
       e.repeatCount ?? 1,
     ]);
     downloadCsv(
-      `${selectedDept}_Late_Report_${range}_${year === "all" ? "all_yr" : `yr${year}`}_${todayKey}.csv`,
+      `${selectedDept}_Late_Report_${range}_${yrTag}_${todayKey}.csv`,
       headers,
       rows
     );
@@ -483,6 +524,23 @@ export function StaffDashboardView({
             <option value="4">4th Year</option>
             <option value="5">5th Year</option>
           </select>
+
+          {isGrouped && (
+            <button
+              type="button"
+              onClick={() =>
+                setGroupedSort((prev) =>
+                  prev === "days" ? "recent" : "days"
+                )
+              }
+              className="btn-white inline-flex h-9 items-center gap-1.5 px-3 text-xs"
+            >
+              <ArrowUpDown className="h-3.5 w-3.5 text-[#3F3F46]" />
+              <span>
+                Sort: {groupedSort === "days" ? "Highest Late Days" : "Most Recent"}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="relative w-full md:w-72">
@@ -514,83 +572,228 @@ export function StaffDashboardView({
       )}
 
       <div className="bw-card overflow-hidden">
+        {isGrouped && !loading && groupedStudents.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] bg-[#FAFAFA]/80 px-4 py-2 text-[11px] text-[#52525B]">
+            <span>
+              <strong className="font-semibold text-[#09090B]">
+                {groupedStudents.length}
+              </strong>{" "}
+              unique {groupedStudents.length === 1 ? "student" : "students"} ·{" "}
+              {rangeLabel}
+            </span>
+            <span>Click any row to inspect exact late dates</span>
+          </div>
+        )}
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-[13px]">
-            <thead>
-              <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
-                <th className="px-4 py-3 font-medium">Date &amp; Time</th>
-                <th className="px-4 py-3 font-medium">Register No</th>
-                <th className="px-4 py-3 font-medium">Student Name</th>
-                <th className="px-4 py-3 font-medium">Year</th>
-                <th className="px-4 py-3 font-medium text-right">
-                  Late Duration
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E5E7EB]">
-              {loading ? (
-                <tr>
-                  <td
-                    colSpan={5}
-                    className="px-4 py-10 text-center text-xs text-[#3F3F46]"
-                  >
-                    Loading attendance records...
-                  </td>
+          {isGrouped ? (
+            <table className="w-full text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                  <th className="px-4 py-3 font-medium">Register No</th>
+                  <th className="px-4 py-3 font-medium">Student Name</th>
+                  <th className="px-4 py-3 font-medium">Year</th>
+                  <th className="px-4 py-3 font-medium">Late Days</th>
+                  <th className="px-4 py-3 font-medium">Last Late</th>
+                  <th className="px-4 py-3 font-medium text-right">
+                    Avg / Total Late
+                  </th>
                 </tr>
-              ) : entries.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={5}
-                    className="px-4 py-10 text-center text-xs text-[#3F3F46]"
-                  >
-                    No late entries found for the selected filters.
-                  </td>
-                </tr>
-              ) : (
-                entries.map((entry) => (
-                  <tr
-                    key={entry.id}
-                    className="transition-colors hover:bg-[#FAFAFA]"
-                  >
-                    <td className="whitespace-nowrap px-4 py-3 font-mono text-[#3F3F46]">
-                      {entry.dateKey} ·{" "}
-                      {getISTParts(new Date(entry.timestamp)).timeFormatted}
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#09090B]">
-                      {entry.regNo}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-[#09090B]">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {entry.studentName === "UNREGISTERED" ? (
-                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
-                            UNREGISTERED
-                          </span>
-                        ) : (
-                          <span>{entry.studentName}</span>
-                        )}
-                        {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
-                          <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#3F3F46]">
-                            {formatEntryReason(entry.entryReason)}
-                          </span>
-                        )}
-                        {(entry.repeatCount ?? 0) >= 3 && (
-                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                            {entry.repeatCount}x
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
-                      {formatYearLabel(entry.yearOfStudy)}
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">
-                      {formatLateDuration(entry.minutesLate)}
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {loading ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                    >
+                      Loading attendance records...
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : groupedStudents.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                    >
+                      No late entries found for the selected filters.
+                    </td>
+                  </tr>
+                ) : (
+                  groupedStudents.map((group) => {
+                    const isExpanded = expandedKeys.has(group.key);
+                    const manualCount =
+                      group.reasonCounts.noId + group.reasonCounts.damagedQr;
+
+                    return (
+                      <Fragment key={group.key}>
+                        <tr
+                          onClick={() => toggleExpand(group.key)}
+                          className={`cursor-pointer transition-colors hover:bg-[#FAFAFA] ${
+                            isExpanded ? "bg-[#FAFAFA]" : ""
+                          }`}
+                        >
+                          <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#09090B]">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleExpand(group.key);
+                              }}
+                              aria-expanded={isExpanded}
+                              aria-label={`Toggle late dates for ${group.studentName}`}
+                              className="inline-flex items-center gap-2 text-left"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="h-3.5 w-3.5 text-[#09090B]" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 text-[#71717A]" />
+                              )}
+                              <span>{group.regNo}</span>
+                            </button>
+                          </td>
+                          <td className="px-4 py-3 font-medium text-[#09090B]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {group.studentName === "UNREGISTERED" ? (
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                                  UNREGISTERED
+                                </span>
+                              ) : (
+                                <span>{group.studentName}</span>
+                              )}
+                              {manualCount > 0 && (
+                                <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#52525B]">
+                                  {manualCount} Manual
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
+                            {formatYearLabel(group.yearOfStudy)}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                                group.daysLate >= 3
+                                  ? "border-amber-200 bg-amber-100 text-amber-900"
+                                  : "border-[#E5E7EB] bg-[#F4F4F5] text-[#09090B]"
+                              }`}
+                            >
+                              <span className="font-mono font-semibold">
+                                {group.daysLate}
+                              </span>
+                              <span>{group.daysLate === 1 ? "day" : "days"}</span>
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                            {formatShortIstDate(group.latestDateKey)} ·{" "}
+                            {
+                              getISTParts(new Date(group.latestTimestamp))
+                                .timeFormatted
+                            }
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            <div className="font-mono font-medium text-[#09090B]">
+                              {formatLateDuration(group.avgMinutesLate)} avg
+                            </div>
+                            <div className="font-mono text-[11px] text-[#71717A]">
+                              Total {formatLateDuration(group.totalMinutesLate)}
+                            </div>
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr>
+                            <td colSpan={6} className="p-0">
+                              <StudentLateDatesDrawer
+                                summary={group}
+                                rangeLabel={rangeLabel}
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full text-left text-[13px]">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                  <th className="px-4 py-3 font-medium">Date &amp; Time</th>
+                  <th className="px-4 py-3 font-medium">Register No</th>
+                  <th className="px-4 py-3 font-medium">Student Name</th>
+                  <th className="px-4 py-3 font-medium">Year</th>
+                  <th className="px-4 py-3 font-medium text-right">
+                    Late Duration
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {loading ? (
+                  <tr>
+                    <td
+                      colSpan={5}
+                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                    >
+                      Loading attendance records...
+                    </td>
+                  </tr>
+                ) : entries.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={5}
+                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                    >
+                      No late entries found for the selected filters.
+                    </td>
+                  </tr>
+                ) : (
+                  entries.map((entry) => (
+                    <tr
+                      key={entry.id}
+                      className="transition-colors hover:bg-[#FAFAFA]"
+                    >
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-[#3F3F46]">
+                        {entry.dateKey} ·{" "}
+                        {getISTParts(new Date(entry.timestamp)).timeFormatted}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#09090B]">
+                        {entry.regNo}
+                      </td>
+                      <td className="px-4 py-3 font-medium text-[#09090B]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {entry.studentName === "UNREGISTERED" ? (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                              UNREGISTERED
+                            </span>
+                          ) : (
+                            <span>{entry.studentName}</span>
+                          )}
+                          {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
+                            <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#3F3F46]">
+                              {formatEntryReason(entry.entryReason)}
+                            </span>
+                          )}
+                          {(entry.repeatCount ?? 0) >= 3 && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              {entry.repeatCount}x
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
+                        {formatYearLabel(entry.yearOfStudy)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">
+                        {formatLateDuration(entry.minutesLate)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
     </main>
