@@ -1431,14 +1431,28 @@ export function AdminPanelView({
       ? Object.keys(dbRows[0]).filter((k) => k !== "passwordHash")
       : [];
 
+  const roleBadgeClass = (role: UserRole) => {
+    switch (role) {
+      case "SUPER_ADMIN":
+        return "border-[#8B5CF6]/35 bg-[#8B5CF6]/15 text-[#C4B5FD]";
+      case "DEAN":
+        return "border-[#3B82F6]/35 bg-[#3B82F6]/15 text-[#93C5FD]";
+      case "STAFF":
+        return "border-[#06B6D4]/35 bg-[#06B6D4]/15 text-[#67E8F9]";
+      case "SECURITY":
+      default:
+        return "border-amber-500/35 bg-amber-500/15 text-amber-300";
+    }
+  };
+
   return (
     <main className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
+          <h1 className="text-xl font-semibold tracking-tight text-[#F8FAFC]">
             Super Admin Control Panel
           </h1>
-          <p className="mt-0.5 text-xs text-[#3F3F46]">
+          <p className="mt-0.5 text-xs text-[#94A3B8]">
             Student directory, access control, device sessions &amp; campus settings
           </p>
         </div>
@@ -1455,7 +1469,8 @@ export function AdminPanelView({
             <span className="hidden sm:inline">Refresh</span>
           </button>
           {studentCount !== null && (
-            <span className="rounded-full border border-[#E5E7EB] bg-white px-3 py-1 text-xs font-mono font-medium text-[#09090B]">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#06B6D4]/30 bg-[#06B6D4]/15 px-3 py-1 text-xs font-mono font-medium text-[#67E8F9]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#06B6D4]" />
               {studentCount.toLocaleString()} Active Students
             </span>
           )}
@@ -1464,16 +1479,16 @@ export function AdminPanelView({
 
       {banner && (
         <div
-          className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium ${
+          className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium backdrop-blur-md ${
             banner.type === "success"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-              : "border-red-200 bg-red-50 text-red-900"
+              ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+              : "border-rose-500/30 bg-rose-500/15 text-rose-300"
           }`}
         >
           {banner.type === "success" ? (
-            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
           ) : (
-            <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+            <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
           )}
           <span>{banner.text}</span>
         </div>
@@ -1497,8 +1512,8 @@ export function AdminPanelView({
             onClick={() => setActiveTab(id)}
             className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-all ${
               activeTab === id
-                ? "bg-[#09090B] text-white"
-                : "text-[#3F3F46] hover:text-[#09090B]"
+                ? "bg-[#7C3AED] text-white shadow-[0_0_0_1px_rgba(139,92,246,0.45),0_4px_14px_rgba(124,58,237,0.35)]"
+                : "text-[#94A3B8] hover:bg-white/[0.05] hover:text-[#F8FAFC]"
             }`}
           >
             <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -1512,14 +1527,14 @@ export function AdminPanelView({
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <div className="bw-card lg:col-span-7 p-5 space-y-3">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#09090B]">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#8B5CF6]/30 bg-[#8B5CF6]/15 text-[#A78BFA]">
                   <ClipboardPaste className="h-4 w-4" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-[#09090B]">
+                  <h2 className="text-sm font-semibold text-[#F8FAFC]">
                     Copy &amp; Paste from Excel (Name &amp; Register No)
                   </h2>
-                  <p className="text-xs text-[#3F3F46]">
+                  <p className="text-xs text-[#94A3B8]">
                     Supports 2 or more columns (ignores serial numbers &amp; headers automatically)
                   </p>
                 </div>
@@ -1533,8 +1548,8 @@ export function AdminPanelView({
                 className="bw-input w-full p-3 font-mono text-xs"
               />
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-[#3F3F46]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[#94A3B8]">
                   Auto-detects Department &amp; Batch Year from 12-digit Reg No
                 </span>
                 <button
@@ -1560,17 +1575,29 @@ export function AdminPanelView({
                 const file = e.dataTransfer.files?.[0];
                 if (file) handleCsvFile(file);
               }}
-              className={`bw-card lg:col-span-5 flex flex-col items-center justify-center border-2 border-dashed p-8 text-center ${
-                dragActive ? "border-[#09090B] bg-[#FAFAFA]" : "border-[#E5E7EB]"
+              className={`bw-card lg:col-span-5 flex flex-col items-center justify-center border-2 border-dashed p-8 text-center transition-colors ${
+                dragActive
+                  ? "border-[#8B5CF6] bg-[#8B5CF6]/10"
+                  : "border-white/[0.14] hover:border-white/[0.24]"
               }`}
             >
-              <Upload className="mb-3 h-8 w-8 text-[#3F3F46]" />
-              <p className="text-sm font-medium text-[#09090B]">
+              <div
+                className={`mb-3 flex h-12 w-12 items-center justify-center rounded-xl border ${
+                  dragActive
+                    ? "border-[#8B5CF6]/40 bg-[#8B5CF6]/20 text-[#C4B5FD]"
+                    : "border-white/[0.1] bg-white/[0.04] text-[#94A3B8]"
+                }`}
+              >
+                <Upload className="h-6 w-6" />
+              </div>
+              <p className="text-sm font-medium text-[#F8FAFC]">
                 Or drag &amp; drop CSV file
               </p>
-              <p className="mt-1 text-xs text-[#3F3F46]">
+              <p className="mt-1 text-xs text-[#94A3B8]">
                 Columns:{" "}
-                <code className="font-mono text-[#09090B]">reg_no,name</code>
+                <code className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[#CBD5E1]">
+                  reg_no,name
+                </code>
               </p>
               <label className="btn-white mt-4 inline-flex h-10 cursor-pointer items-center px-4 text-xs">
                 <span>Choose CSV File</span>
@@ -1593,12 +1620,12 @@ export function AdminPanelView({
 
           {parsedRows.length > 0 && (
             <div className="bw-card overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] px-4 py-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3.5">
                 <div>
-                  <h2 className="text-sm font-semibold text-[#09090B]">
+                  <h2 className="text-sm font-semibold text-[#F8FAFC]">
                     Preview (First 5 of {parsedRows.length} rows)
                   </h2>
-                  <p className="text-xs text-[#3F3F46]">
+                  <p className="text-xs text-[#94A3B8]">
                     {importProgress
                       ? `Uploading ${importProgress.done} / ${importProgress.total} students...`
                       : "Department & Batch Year auto-detected (chunked 500/batch)"}
@@ -1629,24 +1656,31 @@ export function AdminPanelView({
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[13px]">
                   <thead>
-                    <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                    <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                       <th className="px-4 py-2.5 font-medium">Register No</th>
                       <th className="px-4 py-2.5 font-medium">Name</th>
                       <th className="px-4 py-2.5 font-medium">Department</th>
                       <th className="px-4 py-2.5 font-medium">Batch Year</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E5E7EB]">
+                  <tbody className="divide-y divide-white/[0.07]">
                     {parsedRows.slice(0, 5).map((r) => (
-                      <tr key={`${r.regNo}:${r.department}`}>
-                        <td className="px-4 py-2.5 font-mono font-medium text-[#09090B]">
+                      <tr
+                        key={`${r.regNo}:${r.department}`}
+                        className="hover:bg-white/[0.04]"
+                      >
+                        <td className="px-4 py-2.5 font-mono font-medium text-[#F8FAFC]">
                           {r.regNo}
                         </td>
-                        <td className="px-4 py-2.5 font-medium text-[#09090B]">
+                        <td className="px-4 py-2.5 font-medium text-[#F8FAFC]">
                           {r.name}
                         </td>
-                        <td className="px-4 py-2.5">{r.department}</td>
-                        <td className="px-4 py-2.5 font-mono">{r.batchYear}</td>
+                        <td className="px-4 py-2.5 text-[#CBD5E1]">
+                          {r.department}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-[#94A3B8]">
+                          {r.batchYear}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -1664,14 +1698,16 @@ export function AdminPanelView({
             className="bw-card lg:col-span-4 p-5 space-y-3 self-start"
           >
             <div className="flex items-center gap-2">
-              <Plus className="h-4 w-4 text-[#09090B]" />
-              <h2 className="text-sm font-semibold text-[#09090B]">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#8B5CF6]/30 bg-[#8B5CF6]/15 text-[#A78BFA]">
+                <Plus className="h-3.5 w-3.5" />
+              </div>
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 Create Staff Account
               </h2>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Username
               </label>
               <input
@@ -1685,7 +1721,7 @@ export function AdminPanelView({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Password
               </label>
               <PasswordInput
@@ -1702,7 +1738,7 @@ export function AdminPanelView({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Role
               </label>
               <select
@@ -1723,7 +1759,7 @@ export function AdminPanelView({
 
             {newRole === "STAFF" && (
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#09090B]">
+                <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                   Department
                 </label>
                 <select
@@ -1746,15 +1782,15 @@ export function AdminPanelView({
           </form>
 
           <div className="bw-card lg:col-span-8 overflow-hidden">
-            <div className="border-b border-[#E5E7EB] px-4 py-3.5">
-              <h2 className="text-sm font-semibold text-[#09090B]">
+            <div className="border-b border-white/[0.08] px-4 py-3.5">
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 Existing Accounts ({users.length})
               </h2>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                  <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                     <th className="px-4 py-2.5 font-medium">Username</th>
                     <th className="px-4 py-2.5 font-medium">Role</th>
                     <th className="px-4 py-2.5 font-medium">Department</th>
@@ -1763,18 +1799,22 @@ export function AdminPanelView({
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5E7EB]">
+                <tbody className="divide-y divide-white/[0.07]">
                   {users.map((u) => (
-                    <tr key={u.id}>
-                      <td className="px-4 py-3 font-mono font-medium text-[#09090B]">
+                    <tr key={u.id} className="hover:bg-white/[0.04]">
+                      <td className="px-4 py-3 font-mono font-medium text-[#F8FAFC]">
                         {u.username}
                       </td>
                       <td className="px-4 py-3">
-                        <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-xs font-medium">
+                        <span
+                          className={`rounded-md border px-2 py-0.5 text-xs font-medium ${roleBadgeClass(
+                            u.role
+                          )}`}
+                        >
                           {u.role}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-[#3F3F46]">
+                      <td className="px-4 py-3 text-[#94A3B8]">
                         {u.department || "—"}
                       </td>
                       <td className="px-4 py-3 text-right">
@@ -1805,29 +1845,30 @@ export function AdminPanelView({
                             <button
                               type="button"
                               onClick={() => setResetUserId(null)}
-                              className="h-8 px-1 text-[#3F3F46]"
+                              className="h-8 px-1 text-[#94A3B8] hover:text-[#F8FAFC]"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
                           </form>
                         ) : (
-                          <div className="inline-flex items-center gap-2">
+                          <div className="inline-flex items-center gap-2.5">
                             <button
                               type="button"
                               onClick={() => {
                                 setResetUserId(u.id);
                                 setResetPasswordVal("");
                               }}
-                              className="inline-flex items-center gap-1 text-[#3F3F46] hover:text-[#09090B]"
+                              className="inline-flex items-center gap-1 text-[#CBD5E1] transition-colors hover:text-[#F8FAFC]"
                             >
-                              <KeyRound className="h-3.5 w-3.5" />
+                              <KeyRound className="h-3.5 w-3.5 text-[#3B82F6]" />
                               <span>Reset</span>
                             </button>
                             {u.username !== currentUsername && (
                               <button
                                 type="button"
                                 onClick={() => requestDeleteUser(u)}
-                                className="inline-flex items-center gap-1 text-red-600 hover:text-red-800"
+                                className="inline-flex items-center gap-1 text-rose-400 transition-colors hover:text-rose-300"
+                                title="Delete user"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -1846,12 +1887,12 @@ export function AdminPanelView({
 
       {activeTab === "sessions" && (
         <div className="bw-card overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] px-4 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-3.5">
             <div>
-              <h2 className="text-sm font-semibold text-[#09090B]">
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 Active Logged-In Devices ({sessions.length})
               </h2>
-              <p className="text-xs text-[#3F3F46]">
+              <p className="text-xs text-[#94A3B8]">
                 Inspect active login keys and immediately revoke access from any
                 unrecognized or unauthorized device
               </p>
@@ -1860,7 +1901,7 @@ export function AdminPanelView({
               <button
                 type="button"
                 onClick={requestRevokeOtherSessions}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 text-xs font-medium text-red-700 hover:bg-red-100"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
               >
                 <ShieldOff className="h-3.5 w-3.5" />
                 <span>Sign Out All Other Devices</span>
@@ -1871,7 +1912,7 @@ export function AdminPanelView({
           <div className="overflow-x-auto">
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                   <th className="px-4 py-3 font-medium">Account</th>
                   <th className="px-4 py-3 font-medium">Device / Browser</th>
                   <th className="px-4 py-3 font-medium">IP Address</th>
@@ -1881,12 +1922,12 @@ export function AdminPanelView({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
+              <tbody className="divide-y divide-white/[0.07]">
                 {sessions.length === 0 ? (
                   <tr>
                     <td
                       colSpan={5}
-                      className="px-4 py-8 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-8 text-center text-xs text-[#94A3B8]"
                     >
                       No active device sessions recorded yet.
                     </td>
@@ -1895,47 +1936,47 @@ export function AdminPanelView({
                   sessions.map((s) => {
                     const isMobile = /Android|iPhone|iPad/i.test(s.deviceName);
                     return (
-                      <tr key={s.id} className="hover:bg-[#FAFAFA]">
+                      <tr key={s.id} className="hover:bg-white/[0.04]">
                         <td className="px-4 py-3">
-                          <div className="font-mono font-medium text-[#09090B]">
+                          <div className="font-mono font-medium text-[#F8FAFC]">
                             {s.username}
                           </div>
-                          <div className="mt-0.5 text-xs text-[#3F3F46]">
+                          <div className="mt-0.5 text-xs text-[#94A3B8]">
                             {s.role}
                             {s.department ? ` · ${s.department}` : ""}
                           </div>
                         </td>
                         <td className="px-4 py-3">
-                          <div className="flex items-center gap-2 font-medium text-[#09090B]">
+                          <div className="flex items-center gap-2 font-medium text-[#F8FAFC]">
                             {isMobile ? (
-                              <Smartphone className="h-4 w-4 text-[#3F3F46] shrink-0" />
+                              <Smartphone className="h-4 w-4 text-[#06B6D4] shrink-0" />
                             ) : (
-                              <Laptop className="h-4 w-4 text-[#3F3F46] shrink-0" />
+                              <Laptop className="h-4 w-4 text-[#3B82F6] shrink-0" />
                             )}
                             <span>{s.deviceName}</span>
                             {s.isCurrent && (
-                              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                                 This Device
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#CBD5E1]">
                           {s.ipAddress}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#94A3B8]">
                           {formatISTDateTime(s.lastSeenAt)}
                         </td>
                         <td className="whitespace-nowrap px-4 py-3 text-right">
                           {s.isCurrent ? (
-                            <span className="text-xs font-medium text-[#3F3F46]">
+                            <span className="text-xs font-medium text-emerald-400">
                               Active
                             </span>
                           ) : (
                             <button
                               type="button"
                               onClick={() => requestRevokeSession(s)}
-                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-medium text-red-700 hover:bg-red-100"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
                             >
                               <ShieldOff className="h-3.5 w-3.5" />
                               <span>Revoke Key</span>
@@ -1957,10 +1998,10 @@ export function AdminPanelView({
           <form onSubmit={runDbFilterQuery} className="bw-card p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-[#09090B]">
+                <h2 className="text-sm font-semibold text-[#F8FAFC]">
                   Database Explorer
                 </h2>
-                <p className="text-xs text-[#3F3F46]">
+                <p className="text-xs text-[#94A3B8]">
                   {dbTable === "AuditLog"
                     ? "Immutable activity history (latest 100 entries, read-only)"
                     : dbTable === "Tenant"
@@ -1982,7 +2023,7 @@ export function AdminPanelView({
 
             <div className="flex flex-wrap items-end gap-2.5">
               <div className="min-w-[190px] flex-1 sm:flex-none sm:w-52">
-                <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                <label className="mb-1 block text-xs font-medium text-[#94A3B8]">
                   Table
                 </label>
                 <select
@@ -2008,7 +2049,7 @@ export function AdminPanelView({
                 dbTable === "User" ||
                 dbTable === "Department") && (
                 <div className="min-w-[160px] flex-1 sm:flex-none sm:w-44">
-                  <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                  <label className="mb-1 block text-xs font-medium text-[#94A3B8]">
                     Department
                   </label>
                   <select
@@ -2028,7 +2069,7 @@ export function AdminPanelView({
 
               {(dbTable === "Student" || dbTable === "GraduatedStudent") && (
                 <div className="min-w-[120px] flex-1 sm:flex-none sm:w-32">
-                  <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                  <label className="mb-1 block text-xs font-medium text-[#94A3B8]">
                     Batch Year
                   </label>
                   <input
@@ -2045,7 +2086,7 @@ export function AdminPanelView({
 
               {dbTable === "LateEntry" && (
                 <div className="min-w-[150px] flex-1 sm:flex-none sm:w-40">
-                  <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                  <label className="mb-1 block text-xs font-medium text-[#94A3B8]">
                     Date
                   </label>
                   <input
@@ -2059,7 +2100,7 @@ export function AdminPanelView({
 
               {dbTable === "User" && (
                 <div className="min-w-[150px] flex-1 sm:flex-none sm:w-40">
-                  <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                  <label className="mb-1 block text-xs font-medium text-[#94A3B8]">
                     Role
                   </label>
                   <select
@@ -2078,7 +2119,7 @@ export function AdminPanelView({
 
               {dbTable !== "Tenant" && (
                 <div className="min-w-[180px] flex-1">
-                  <label className="mb-1 block text-xs font-medium text-[#3F3F46]">
+                  <label className="mb-1 block text-xs font-medium text-[#94A3B8]">
                     Search Keyword
                   </label>
                   <input
@@ -2099,10 +2140,12 @@ export function AdminPanelView({
             </div>
 
             {dbError && (
-              <p className="text-xs font-medium text-amber-700">{dbError}</p>
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-300">
+                {dbError}
+              </p>
             )}
             {dbHasMore && (
-              <p className="text-xs font-medium text-amber-800">
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-200">
                 Showing the first {dbRows.length} matching records. Additional rows exist — narrow your filters to see specific entries.
               </p>
             )}
@@ -2112,7 +2155,7 @@ export function AdminPanelView({
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                  <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                     {dbColumns.length === 0 ? (
                       <th className="px-4 py-3 font-medium">Results</th>
                     ) : (
@@ -2129,12 +2172,12 @@ export function AdminPanelView({
                     )}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5E7EB]">
+                <tbody className="divide-y divide-white/[0.07]">
                   {dbRows.length === 0 ? (
                     <tr>
                       <td
                         colSpan={Math.max(1, dbColumns.length + 1)}
-                        className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                        className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                       >
                         {dbTable === "Student" ||
                         dbTable === "GraduatedStudent"
@@ -2150,7 +2193,7 @@ export function AdminPanelView({
                         String(row.username || "") === currentUsername;
 
                       return (
-                        <tr key={idx} className="hover:bg-[#FAFAFA]">
+                        <tr key={idx} className="hover:bg-white/[0.04]">
                           {dbColumns.map((col) => {
                             const val = row[col];
                             const editableField =
@@ -2177,7 +2220,7 @@ export function AdminPanelView({
                             return (
                               <td
                                 key={col}
-                                className="max-w-[260px] truncate px-4 py-2.5 font-mono text-xs"
+                                className="max-w-[260px] truncate px-4 py-2.5 font-mono text-xs text-[#CBD5E1]"
                               >
                                 {editableField ? (
                                   dbTable === "Department" &&
@@ -2263,7 +2306,7 @@ export function AdminPanelView({
                                 <button
                                   type="button"
                                   onClick={() => setInspectRow(row)}
-                                  className="text-[#3F3F46] hover:text-[#09090B]"
+                                  className="text-[#94A3B8] transition-colors hover:text-[#F8FAFC]"
                                   title="View full row details"
                                 >
                                   <Eye className="h-3.5 w-3.5" />
@@ -2279,7 +2322,7 @@ export function AdminPanelView({
                                       }
                                       setDbEditDraft(draft);
                                     }}
-                                    className="text-[#3F3F46] hover:text-[#09090B]"
+                                    className="text-[#94A3B8] transition-colors hover:text-[#8B5CF6]"
                                     title="Edit row"
                                   >
                                     <Pencil className="h-3.5 w-3.5" />
@@ -2289,7 +2332,7 @@ export function AdminPanelView({
                                   <button
                                     type="button"
                                     onClick={() => requestDbDelete(row)}
-                                    className="text-red-500 hover:text-red-700"
+                                    className="text-rose-400 transition-colors hover:text-rose-300"
                                     title="Delete row"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
@@ -2317,17 +2360,17 @@ export function AdminPanelView({
               className="bw-card lg:col-span-7 p-5 space-y-5"
             >
               <div>
-                <h2 className="text-sm font-semibold text-[#09090B]">
+                <h2 className="text-sm font-semibold text-[#F8FAFC]">
                   College Configuration
                 </h2>
-                <p className="mt-0.5 text-xs text-[#3F3F46]">
+                <p className="mt-0.5 text-xs text-[#94A3B8]">
                   Campus settings and Register No department codes
                 </p>
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[#09090B]">
+                  <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                     College Name
                   </label>
                   <input
@@ -2343,7 +2386,7 @@ export function AdminPanelView({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[#09090B]">
+                  <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                     Morning Cutoff Time (IST)
                   </label>
                   <input
@@ -2360,12 +2403,12 @@ export function AdminPanelView({
               </div>
 
               <div className="space-y-2.5">
-                <label className="block text-xs font-medium text-[#09090B]">
+                <label className="block text-xs font-medium text-[#CBD5E1]">
                   Department Code Mapping
                 </label>
 
-                <div className="rounded-lg border border-[#E5E7EB] divide-y divide-[#E5E7EB] overflow-hidden">
-                  <div className="grid grid-cols-12 bg-[#FAFAFA] px-3 py-2 text-xs font-medium text-[#3F3F46]">
+                <div className="glass-subcard divide-y divide-white/[0.07] overflow-hidden">
+                  <div className="grid grid-cols-12 bg-[#0A0F1E]/90 px-3 py-2 text-xs font-medium text-[#94A3B8]">
                     <span className="col-span-4">3-Digit Code</span>
                     <span className="col-span-6">Department Name</span>
                     <span className="col-span-2 text-right">Remove</span>
@@ -2374,7 +2417,7 @@ export function AdminPanelView({
                   {deptRows.map((row, idx) => (
                     <div
                       key={row.uid}
-                      className="grid grid-cols-12 items-center gap-2 px-3 py-2 bg-white"
+                      className="grid grid-cols-12 items-center gap-2 px-3 py-2 transition-colors hover:bg-white/[0.03]"
                     >
                       <input
                         type="text"
@@ -2414,7 +2457,7 @@ export function AdminPanelView({
                               prev.filter((_, i) => i !== idx)
                             );
                           }}
-                          className="rounded p-1 text-[#3F3F46] hover:text-red-600"
+                          className="rounded p-1 text-[#94A3B8] transition-colors hover:bg-rose-500/15 hover:text-rose-400"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -2422,21 +2465,21 @@ export function AdminPanelView({
                     </div>
                   ))}
 
-                  <div className="grid grid-cols-12 items-center gap-2 bg-[#FAFAFA] px-3 py-2.5">
+                  <div className="grid grid-cols-12 items-center gap-2 bg-[#0A0F1E]/90 px-3 py-2.5">
                     <input
                       type="text"
                       maxLength={3}
                       value={newCodeInput}
                       onChange={(e) => setNewCodeInput(e.target.value)}
                       placeholder="Code (105)"
-                      className="bw-input col-span-4 h-8 bg-white px-2.5 font-mono text-xs"
+                      className="bw-input col-span-4 h-8 px-2.5 font-mono text-xs"
                     />
                     <input
                       type="text"
                       value={newDeptNameInput}
                       onChange={(e) => setNewDeptNameInput(e.target.value)}
                       placeholder="Dept (EEE)"
-                      className="bw-input col-span-5 h-8 bg-white px-2.5 text-xs uppercase"
+                      className="bw-input col-span-5 h-8 px-2.5 text-xs uppercase"
                     />
                     <div className="col-span-3 flex justify-end">
                       <button
@@ -2460,14 +2503,16 @@ export function AdminPanelView({
             <div className="lg:col-span-5 space-y-4">
               <div className="bw-card p-5 space-y-3">
                 <div className="flex items-center gap-2">
-                  <Archive className="h-4 w-4 text-[#09090B]" />
-                  <h2 className="text-sm font-semibold text-[#09090B]">
+                  <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#3B82F6]/30 bg-[#3B82F6]/15 text-[#60A5FA]">
+                    <Archive className="h-3.5 w-3.5" />
+                  </div>
+                  <h2 className="text-sm font-semibold text-[#F8FAFC]">
                     Passed-Out Students (One-Click Batch Archive)
                   </h2>
                 </div>
-                <p className="text-xs leading-relaxed text-[#3F3F46]">
+                <p className="text-xs leading-relaxed text-[#94A3B8]">
                   Archive an entire passed-out batch into{" "}
-                  <code className="font-mono text-[#09090B]">
+                  <code className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[#CBD5E1]">
                     GraduatedStudent
                   </code>{" "}
                   in one click, or restore an archived batch if needed.
@@ -2475,20 +2520,20 @@ export function AdminPanelView({
 
                 <div className="space-y-2">
                   {activeBatches.length === 0 ? (
-                    <p className="text-xs text-[#3F3F46]">
+                    <p className="text-xs text-[#94A3B8]">
                       No active batches found.
                     </p>
                   ) : (
                     activeBatches.map((b) => (
                       <div
                         key={b.batchYear}
-                        className="flex items-center justify-between rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] px-3 py-2"
+                        className="glass-subcard flex items-center justify-between px-3 py-2"
                       >
                         <div>
-                          <span className="font-mono text-xs font-semibold text-[#09090B]">
+                          <span className="font-mono text-xs font-semibold text-[#F8FAFC]">
                             {b.batchYear} Batch
                           </span>
-                          <span className="ml-2 text-xs text-[#3F3F46]">
+                          <span className="ml-2 text-xs text-[#94A3B8]">
                             ({b.count} active)
                           </span>
                         </div>
@@ -2505,20 +2550,20 @@ export function AdminPanelView({
                 </div>
 
                 {graduatedBatches.length > 0 && (
-                  <div className="pt-2 border-t border-[#E5E7EB] space-y-2">
-                    <span className="block text-xs font-medium text-[#3F3F46]">
+                  <div className="pt-2 border-t border-white/[0.08] space-y-2">
+                    <span className="block text-xs font-medium text-[#94A3B8]">
                       Archived / Passed-Out Batches
                     </span>
                     {graduatedBatches.map((b) => (
                       <div
                         key={b.batchYear}
-                        className="flex items-center justify-between rounded-lg border border-[#E5E7EB] bg-white px-3 py-2"
+                        className="glass-subcard flex items-center justify-between px-3 py-2"
                       >
                         <div>
-                          <span className="font-mono text-xs font-medium text-[#09090B]">
+                          <span className="font-mono text-xs font-medium text-[#F8FAFC]">
                             {b.batchYear} Batch
                           </span>
-                          <span className="ml-2 text-xs text-[#3F3F46]">
+                          <span className="ml-2 text-xs text-[#94A3B8]">
                             ({b.count} archived)
                           </span>
                         </div>
@@ -2536,18 +2581,18 @@ export function AdminPanelView({
                 )}
               </div>
 
-              <div className="bw-card border-red-200 p-5 space-y-3">
-                <h2 className="text-sm font-semibold text-red-700">
+              <div className="bw-card border-rose-500/30 p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-rose-400">
                   Annual Archive &amp; Purge
                 </h2>
-                <p className="text-xs leading-relaxed text-[#3F3F46]">
+                <p className="text-xs leading-relaxed text-[#94A3B8]">
                   Permanently remove late attendance records older than 1 year
                   (365 days). Export your master CSV from Dean View first.
                 </p>
                 <button
                   type="button"
                   onClick={requestPurgeOldRecords}
-                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-4 text-xs font-medium text-red-700 hover:bg-red-100"
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/15 px-4 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Purge Records (&gt; 1 Year)</span>
@@ -2557,15 +2602,15 @@ export function AdminPanelView({
           </div>
 
           <div className="bw-card overflow-hidden">
-            <div className="border-b border-[#E5E7EB] px-4 py-3">
-              <h2 className="text-sm font-semibold text-[#09090B]">
+            <div className="border-b border-white/[0.08] px-4 py-3">
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 Audit Trail (Latest 50 Activity Events)
               </h2>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                  <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                     <th className="px-4 py-2.5 font-medium">Actor</th>
                     <th className="px-4 py-2.5 font-medium">Action</th>
                     <th className="px-4 py-2.5 font-medium">What Happened</th>
@@ -2574,32 +2619,34 @@ export function AdminPanelView({
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5E7EB]">
+                <tbody className="divide-y divide-white/[0.07]">
                   {auditLogs.length === 0 ? (
                     <tr>
                       <td
                         colSpan={4}
-                        className="px-4 py-6 text-center text-xs text-[#3F3F46]"
+                        className="px-4 py-6 text-center text-xs text-[#94A3B8]"
                       >
                         No audit events recorded yet.
                       </td>
                     </tr>
                   ) : (
                     auditLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-[#FAFAFA]">
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono font-medium text-[#09090B]">
+                      <tr key={log.id} className="hover:bg-white/[0.04]">
+                        <td className="whitespace-nowrap px-4 py-2.5 font-mono font-medium text-[#F8FAFC]">
                           {log.actorUsername}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[#3F3F46]">
-                          {log.action}
+                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[#94A3B8]">
+                          <span className="rounded border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[#CBD5E1]">
+                            {log.action}
+                          </span>
                         </td>
-                        <td className="px-4 py-2.5 text-[#09090B]">
+                        <td className="px-4 py-2.5 text-[#CBD5E1]">
                           {log.details?.summary ||
                             `${log.action} on ${log.targetType}${
                               log.targetId ? ` (${log.targetId})` : ""
                             }`}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-[#3F3F46]">
+                        <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-xs text-[#94A3B8]">
                           {formatISTDateTime(log.createdAt)}
                         </td>
                       </tr>
@@ -2614,7 +2661,7 @@ export function AdminPanelView({
 
       {inspectRow && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setInspectRow(null);
           }}
@@ -2622,16 +2669,16 @@ export function AdminPanelView({
           <div
             role="dialog"
             aria-modal="true"
-            className="bw-card w-full max-w-lg p-5 space-y-3 shadow-lg max-h-[85vh] flex flex-col"
+            className="bw-card border-white/[0.14] w-full max-w-lg p-5 space-y-3 max-h-[85vh] flex flex-col"
           >
-            <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-3">
-              <h3 className="text-sm font-semibold text-[#09090B]">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+              <h3 className="text-sm font-semibold text-[#F8FAFC]">
                 {dbTable} Record Details
               </h3>
               <button
                 type="button"
                 onClick={() => setInspectRow(null)}
-                className="rounded p-1 text-[#3F3F46] hover:bg-[#FAFAFA]"
+                className="rounded p-1 text-[#94A3B8] transition-colors hover:bg-white/[0.08] hover:text-[#F8FAFC]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2640,14 +2687,11 @@ export function AdminPanelView({
               {Object.entries(inspectRow)
                 .filter(([k]) => k !== "passwordHash")
                 .map(([key, val]) => (
-                  <div
-                    key={key}
-                    className="rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-2.5"
-                  >
-                    <span className="block text-[11px] font-medium text-[#3F3F46]">
+                  <div key={key} className="glass-subcard p-2.5">
+                    <span className="block text-[11px] font-medium text-[#94A3B8]">
                       {key}
                     </span>
-                    <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-[#09090B]">
+                    <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-[#F8FAFC]">
                       {typeof val === "object" && val !== null
                         ? JSON.stringify(val, null, 2)
                         : String(val ?? "—")}

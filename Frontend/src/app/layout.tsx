@@ -26,13 +26,13 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    statusBarStyle: "default",
+    statusBarStyle: "black-translucent",
     title: "GatePass AU",
   },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#09090B",
+  themeColor: "#070A12",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
@@ -44,8 +44,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`}>
-      <body className="min-h-screen bg-[#FAFAFA] font-sans text-[#09090B] antialiased">
+    <html
+      lang="en"
+      className={`dark ${inter.variable} ${jetbrainsMono.variable}`}
+      style={{ colorScheme: "dark" }}
+    >
+      <body className="min-h-screen bg-[#070A12] font-sans text-[#F8FAFC] antialiased">
         <PwaRegistrar />
         {children}
       </body>

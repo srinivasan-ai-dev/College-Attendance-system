@@ -33,6 +33,12 @@ export function mapPrismaError(
         409
       );
     }
+    if (err.code === "P2028") {
+      throw new ServiceError(
+        "Database busy handling concurrent requests, please retry.",
+        503
+      );
+    }
   }
 
   throw err;

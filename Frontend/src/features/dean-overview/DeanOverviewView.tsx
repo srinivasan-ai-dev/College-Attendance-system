@@ -12,6 +12,7 @@ import {
 import {
   Download,
   Users,
+  UserCheck,
   AlertCircle,
   Clock,
   ArrowUpDown,
@@ -22,6 +23,9 @@ import {
   TrendingUp,
   ChevronDown,
   ChevronRight,
+  Award,
+  PieChart,
+  Zap,
 } from "lucide-react";
 import {
   formatEntryReason,
@@ -73,6 +77,79 @@ interface TrendPoint {
   label: string;
   count: number;
   avgMinutes: number;
+  uniqueCount: number;
+  repeatCount: number;
+}
+
+const DEPT_BAR_PALETTE = [
+  "#8B5CF6",
+  "#3B82F6",
+  "#06B6D4",
+  "#F59E0B",
+  "#10B981",
+] as const;
+
+function MiniSparkline({
+  values,
+  color,
+}: {
+  values: number[];
+  color: string;
+}) {
+  const W = 140;
+  const H = 26;
+  const padX = 2;
+  const padY = 4;
+  const bottomY = H - 2;
+  const normalized = values.length === 1 ? [values[0], values[0]] : values;
+  const maxVal = normalized.length > 0 ? Math.max(...normalized) : 0;
+
+  if (normalized.length < 2 || maxVal <= 0) {
+    return (
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="mt-3 h-6 w-full overflow-visible"
+        aria-hidden="true"
+      >
+        <line
+          x1={padX}
+          y1={bottomY}
+          x2={W - padX}
+          y2={bottomY}
+          stroke={color}
+          strokeOpacity="0.3"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+
+  const plotW = W - padX * 2;
+  const plotH = bottomY - padY;
+  const pts = normalized.map((v, i) => ({
+    x: padX + (i / (normalized.length - 1)) * plotW,
+    y: bottomY - (v / maxVal) * plotH,
+  }));
+  const { linePath, areaPath } = buildSmoothAreaPaths(pts, bottomY);
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="mt-3 h-6 w-full overflow-visible"
+      aria-hidden="true"
+    >
+      <path d={areaPath} fill={color} fillOpacity="0.14" />
+      <path
+        d={linePath}
+        fill="none"
+        stroke={color}
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 function buildSmoothAreaPaths(
@@ -568,6 +645,21 @@ export function DeanOverviewView({
     [deptEntries]
   );
 
+  const uniqueStudentCount = useMemo(
+    () => new Set(entries.map((e) => `${e.regNo}::${e.department}`)).size,
+    [entries]
+  );
+
+  const topLateStudents = useMemo(
+    () => groupEntriesByStudent(entries, "days").slice(0, 4),
+    [entries]
+  );
+
+  const unregisteredEntryCount = useMemo(
+    () => entries.filter((e) => e.studentName === "UNREGISTERED").length,
+    [entries]
+  );
+
   const trendData = useMemo<{
     points: TrendPoint[];
     peakLabel: string;
@@ -591,6 +683,23 @@ export function DeanOverviewView({
 
     const points: TrendPoint[] = [];
 
+    type BucketAcc = {
+      count: number;
+      totalMins: number;
+      students: Set<string>;
+      repeatStudents: Set<string>;
+    };
+
+    const addEntryToBucket = (bucket: BucketAcc, e: ReportEntry) => {
+      const studentKey = `${e.regNo}::${e.department}`;
+      bucket.count += 1;
+      bucket.totalMins += e.minutesLate;
+      bucket.students.add(studentKey);
+      if ((e.repeatCount ?? 0) >= 3) {
+        bucket.repeatStudents.add(studentKey);
+      }
+    };
+
     if (range === "today" && entries.length > 0) {
       let minSlot = 47;
       let maxSlot = 0;
@@ -612,14 +721,16 @@ export function DeanOverviewView({
           ? Math.max(23, maxSlot)
           : Math.min(47, Math.max(startSlot + 5, maxSlot + 2));
 
-        const buckets = new Map<number, { count: number; totalMins: number }>();
+        const buckets = new Map<number, BucketAcc>();
         for (const e of entries) {
           const { hour, minute } = getISTParts(new Date(e.timestamp));
           const slotIdx = hour * 2 + (minute >= 30 ? 1 : 0);
-          const cur = buckets.get(slotIdx) || { count: 0, totalMins: 0 };
-          cur.count += 1;
-          cur.totalMins += e.minutesLate;
-          buckets.set(slotIdx, cur);
+          let cur = buckets.get(slotIdx);
+          if (!cur) {
+            cur = { count: 0, totalMins: 0, students: new Set(), repeatStudents: new Set() };
+            buckets.set(slotIdx, cur);
+          }
+          addEntryToBucket(cur, e);
         }
 
         for (let s = startSlot; s <= endSlot; s++) {
@@ -633,22 +744,23 @@ export function DeanOverviewView({
             label: `${h12}:${min}${period}`,
             count: bucket?.count || 0,
             avgMinutes: bucket ? Math.round(bucket.totalMins / bucket.count) : 0,
+            uniqueCount: bucket ? bucket.students.size : 0,
+            repeatCount: bucket ? bucket.repeatStudents.size : 0,
           });
         }
       } else {
         // Wide day spread -> proportional hourly timeline without giant empty leaps
         const startHour = Math.floor(minSlot / 2);
         const endHour = Math.floor(maxSlot / 2);
-        const hourBuckets = new Map<
-          number,
-          { count: number; totalMins: number }
-        >();
+        const hourBuckets = new Map<number, BucketAcc>();
         for (const e of entries) {
           const { hour } = getISTParts(new Date(e.timestamp));
-          const cur = hourBuckets.get(hour) || { count: 0, totalMins: 0 };
-          cur.count += 1;
-          cur.totalMins += e.minutesLate;
-          hourBuckets.set(hour, cur);
+          let cur = hourBuckets.get(hour);
+          if (!cur) {
+            cur = { count: 0, totalMins: 0, students: new Set(), repeatStudents: new Set() };
+            hourBuckets.set(hour, cur);
+          }
+          addEntryToBucket(cur, e);
         }
 
         for (let h = startHour; h <= endHour; h++) {
@@ -660,18 +772,22 @@ export function DeanOverviewView({
             label: `${h12}:00${period}`,
             count: bucket?.count || 0,
             avgMinutes: bucket ? Math.round(bucket.totalMins / bucket.count) : 0,
+            uniqueCount: bucket ? bucket.students.size : 0,
+            repeatCount: bucket ? bucket.repeatStudents.size : 0,
           });
         }
       }
     } else if (entries.length > 0) {
       const days = range === "7d" ? 7 : 30;
       const now = Date.now();
-      const byDate = new Map<string, { count: number; totalMins: number }>();
+      const byDate = new Map<string, BucketAcc>();
       for (const e of entries) {
-        const cur = byDate.get(e.dateKey) || { count: 0, totalMins: 0 };
-        cur.count += 1;
-        cur.totalMins += e.minutesLate;
-        byDate.set(e.dateKey, cur);
+        let cur = byDate.get(e.dateKey);
+        if (!cur) {
+          cur = { count: 0, totalMins: 0, students: new Set(), repeatStudents: new Set() };
+          byDate.set(e.dateKey, cur);
+        }
+        addEntryToBucket(cur, e);
       }
 
       for (let i = days - 1; i >= 0; i--) {
@@ -685,6 +801,8 @@ export function DeanOverviewView({
           label,
           count: cur?.count || 0,
           avgMinutes: cur ? Math.round(cur.totalMins / cur.count) : 0,
+          uniqueCount: cur ? cur.students.size : 0,
+          repeatCount: cur ? cur.repeatStudents.size : 0,
         });
       }
     }
@@ -703,7 +821,7 @@ export function DeanOverviewView({
 
   const chartGeometry = useMemo(() => {
     const W = 600;
-    const H = 180;
+    const H = 188;
     const padL = 42;
     const padR = 14;
     const padT = 18;
@@ -718,6 +836,13 @@ export function DeanOverviewView({
     const maxVal = Math.max(1, ...values);
     const n = trendData.points.length;
 
+    const avgVal =
+      values.length > 0
+        ? values.reduce((sum, v) => sum + v, 0) / values.length
+        : 0;
+    const avgBaselineY =
+      avgVal > 0 ? bottomY - (avgVal / maxVal) * plotH : null;
+
     const coords = trendData.points.map((pt, i) => {
       const val = chartMetric === "count" ? pt.count : pt.avgMinutes;
       const x = n <= 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW;
@@ -728,7 +853,23 @@ export function DeanOverviewView({
     const { linePath, areaPath } = buildSmoothAreaPaths(coords, bottomY);
     const midVal = Math.round(maxVal / 2);
 
-    return { W, H, padL, padR, padT, padB, plotH, bottomY, maxVal, midVal, coords, linePath, areaPath };
+    return {
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      plotH,
+      bottomY,
+      maxVal,
+      midVal,
+      avgVal,
+      avgBaselineY,
+      coords,
+      linePath,
+      areaPath,
+    };
   }, [trendData.points, chartMetric]);
 
   const activePoint = activeTrendKey
@@ -739,13 +880,13 @@ export function DeanOverviewView({
     : null;
 
   return (
-    <main className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 space-y-5">
+    <main className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6 space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
+          <h1 className="text-xl font-semibold tracking-tight text-[#F8FAFC]">
             College-Wide Late Attendance Overview
           </h1>
-          <p className="mt-1 text-sm text-[#3F3F46]">
+          <p className="mt-1 text-sm text-[#94A3B8]">
             Executive summary &amp; visual analytics across all departments
           </p>
         </div>
@@ -754,7 +895,7 @@ export function DeanOverviewView({
           <button
             type="button"
             onClick={() => void fetchReport(false)}
-            className="btn-white inline-flex h-10 items-center gap-1.5 px-3 text-xs"
+            className="btn-white inline-flex h-10 items-center gap-1.5 px-3.5 text-xs"
             title="Refresh now"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -773,161 +914,118 @@ export function DeanOverviewView({
       </div>
 
       {statusMsg && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-4 py-2.5 text-xs font-medium text-emerald-200 backdrop-blur-md">
           {statusMsg}
         </div>
       )}
 
       {errorMsg && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/15 px-4 py-2.5 text-xs font-medium text-rose-200 backdrop-blur-md">
           {errorMsg}
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="bw-card p-4 flex items-center justify-between">
-          <div>
-            <span className="text-xs font-medium text-[#3F3F46]">
-              Total Late Entries
-            </span>
-            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
-              {kpis.totalEntries}
-            </p>
+      {/* Top KPI Strip */}
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="bw-card p-4 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="text-xs font-medium text-[#94A3B8]">
+                Total Late Entries
+              </span>
+              <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#F8FAFC]">
+                {kpis.totalEntries}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-blue-500/25 bg-blue-500/15 text-blue-400">
+              <Users className="h-4 w-4" />
+            </div>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
-            <Users className="h-4 w-4" />
-          </div>
+          <MiniSparkline
+            values={trendData.points.map((p) => p.count)}
+            color="#3B82F6"
+          />
         </div>
 
-        <div className="bw-card p-4 flex items-center justify-between">
-          <div>
-            <span className="text-xs font-medium text-[#3F3F46]">
-              Repeat Offenders (≥ 3x)
-            </span>
-            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
-              {kpis.repeatOffenders}
-            </p>
+        <div className="bw-card p-4 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="text-xs font-medium text-[#94A3B8]">
+                Unique Late Students
+              </span>
+              <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#F8FAFC]">
+                {uniqueStudentCount}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-500/25 bg-cyan-500/15 text-cyan-400">
+              <UserCheck className="h-4 w-4" />
+            </div>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
-            <AlertCircle className="h-4 w-4" />
-          </div>
+          <MiniSparkline
+            values={trendData.points.map((p) => p.uniqueCount)}
+            color="#06B6D4"
+          />
         </div>
 
-        <div className="bw-card p-4 flex items-center justify-between">
-          <div>
-            <span className="text-xs font-medium text-[#3F3F46]">
-              Average Late Duration
-            </span>
-            <p className="mt-1.5 font-mono text-xl sm:text-2xl font-semibold text-[#09090B]">
-              {formatLateDuration(kpis.avgMinutesLate)}
-            </p>
+        <div className="bw-card p-4 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="text-xs font-medium text-[#94A3B8]">
+                Repeat Offenders (&ge; 3x)
+              </span>
+              <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#F8FAFC]">
+                {kpis.repeatOffenders}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-500/25 bg-violet-500/15 text-violet-400">
+              <AlertCircle className="h-4 w-4" />
+            </div>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
-            <Clock className="h-4 w-4" />
+          <MiniSparkline
+            values={trendData.points.map((p) => p.repeatCount)}
+            color="#8B5CF6"
+          />
+        </div>
+
+        <div className="bw-card p-4 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="text-xs font-medium text-[#94A3B8]">
+                Average Late Duration
+              </span>
+              <p className="mt-1.5 font-mono text-xl sm:text-2xl font-bold tracking-tight text-[#F8FAFC]">
+                {formatLateDuration(kpis.avgMinutesLate)}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/15 text-emerald-400">
+              <Clock className="h-4 w-4" />
+            </div>
           </div>
+          <MiniSparkline
+            values={trendData.points.map((p) => p.avgMinutes)}
+            color="#10B981"
+          />
         </div>
       </div>
 
+      {/* Executive Visual Analytics Grid */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="bw-card lg:col-span-5 p-5 flex flex-col justify-between">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#09090B]">
-                <BarChart3 className="h-4 w-4" />
-              </div>
-              <div>
-                <h2 className="text-sm font-semibold text-[#09090B]">
-                  Department Impact
-                </h2>
-                <p className="text-xs text-[#3F3F46]">
-                  Click a bar to filter table
-                </p>
-              </div>
-            </div>
-            {department !== "all" && (
-              <button
-                type="button"
-                onClick={() => setDepartment("all")}
-                className="btn-white h-7 px-2.5 text-xs"
-              >
-                Show All
-              </button>
-            )}
-          </div>
-
-          {deptEntries.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center py-8 text-center text-xs text-[#3F3F46]">
-              No department late data in this range yet.
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {deptEntries.map(([dept, count]) => {
-                const maxCount = deptEntries[0]?.[1] || 1;
-                const widthPct = Math.max(4, Math.round((count / maxCount) * 100));
-                const sharePct =
-                  totalDeptCount > 0
-                    ? Math.round((count / totalDeptCount) * 100)
-                    : 0;
-                const isSelected = department === dept;
-                const dimmed = department !== "all" && !isSelected;
-
-                return (
-                  <button
-                    key={dept}
-                    type="button"
-                    onClick={() =>
-                      setDepartment((prev) => (prev === dept ? "all" : dept))
-                    }
-                    className={`group block w-full text-left transition-opacity ${
-                      dimmed ? "opacity-65 hover:opacity-90" : "opacity-100"
-                    }`}
-                  >
-                    <div className="mb-1 flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#09090B]">
-                        {dept}
-                        {isSelected && (
-                          <span className="ml-1.5 rounded bg-[#09090B] px-1.5 py-0.5 text-[10px] font-medium text-white">
-                            Filtered
-                          </span>
-                        )}
-                      </span>
-                      <span className="font-mono text-[#3F3F46]">
-                        <strong className="text-[#09090B]">{count}</strong> (
-                        {sharePct}%)
-                      </span>
-                    </div>
-                    <div className="h-2.5 w-full overflow-hidden rounded-full border border-[#E5E7EB] bg-[#FAFAFA]">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          isSelected
-                            ? "bg-[#09090B]"
-                            : "bg-[#27272A] group-hover:bg-[#09090B]"
-                        }`}
-                        style={{ width: `${widthPct}%` }}
-                      />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
+        {/* Left: Late Comer Trends */}
         <div className="bw-card lg:col-span-7 p-5 flex flex-col justify-between">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#09090B]">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-violet-500/25 bg-violet-500/15 text-violet-400">
                 <TrendingUp className="h-4 w-4" />
               </div>
               <div>
-                <h2 className="text-sm font-semibold text-[#09090B]">
+                <h2 className="text-sm font-semibold text-[#F8FAFC]">
                   {range === "today"
-                    ? "Arrival Time Distribution (IST)"
+                    ? "Late Comer Trends (IST)"
                     : range === "7d"
-                    ? "7-Day Late Trend"
-                    : "30-Day Late Trend"}
+                    ? "7-Day Late Comer Trends"
+                    : "30-Day Late Comer Trends"}
                 </h2>
-                <p className="text-xs text-[#3F3F46]">
+                <p className="text-xs text-[#94A3B8]">
                   {activePoint
                     ? `${activePoint.label}: ${activePoint.count} entries${
                         activePoint.count > 0
@@ -943,67 +1041,45 @@ export function DeanOverviewView({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
-              <div className="inline-flex rounded-md border border-[#E5E7EB] bg-[#FAFAFA] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setChartMetric("count")}
-                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                    chartMetric === "count"
-                      ? "bg-[#09090B] text-white"
-                      : "text-[#3F3F46] hover:text-[#09090B]"
-                  }`}
-                >
-                  Arrivals
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChartMetric("avgMinutes")}
-                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                    chartMetric === "avgMinutes"
-                      ? "bg-[#09090B] text-white"
-                      : "text-[#3F3F46] hover:text-[#09090B]"
-                  }`}
-                >
-                  Avg Delay
-                </button>
-              </div>
-              <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 text-[#09090B]">
-                QR: {trendData.reasons.qr}
-              </span>
-              {trendData.reasons.noId > 0 && (
-                <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800">
-                  No ID: {trendData.reasons.noId}
-                </span>
-              )}
-              {trendData.reasons.damagedQr > 0 && (
-                <span className="rounded-md border border-[#D4D4D8] bg-[#FAFAFA] px-2 py-0.5 text-[#3F3F46]">
-                  Damaged QR: {trendData.reasons.damagedQr}
-                </span>
-              )}
+            <div className="inline-flex rounded-lg border border-white/[0.09] bg-[#0A0F1E]/80 p-0.5">
+              <button
+                type="button"
+                onClick={() => setChartMetric("count")}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-all ${
+                  chartMetric === "count"
+                    ? "bg-[#7C3AED] text-white shadow-sm"
+                    : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                }`}
+              >
+                Entries
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartMetric("avgMinutes")}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-all ${
+                  chartMetric === "avgMinutes"
+                    ? "bg-[#7C3AED] text-white shadow-sm"
+                    : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                }`}
+              >
+                Avg Late
+              </button>
             </div>
           </div>
 
           {trendData.points.length === 0 ? (
-            <div className="mt-2 flex h-44 items-center justify-center rounded-lg border border-dashed border-[#E5E7EB] bg-[#FAFAFA] text-xs text-[#3F3F46]">
+            <div className="mt-2 flex h-48 items-center justify-center rounded-xl border border-dashed border-white/[0.1] bg-[#0A0F1E]/60 text-xs text-[#94A3B8]">
               No arrival distribution recorded for these filters yet.
             </div>
           ) : (
             <div className="relative mt-2 w-full">
               <svg
                 viewBox={`0 0 ${chartGeometry.W} ${chartGeometry.H}`}
-                className="h-44 w-full select-none overflow-visible"
+                className="h-48 w-full select-none overflow-visible"
                 role="img"
                 aria-label="Late arrivals trend line chart"
                 onMouseLeave={() => setActiveTrendKey(null)}
               >
-                <defs>
-                  <linearGradient id="deanAreaFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#09090B" stopOpacity="0.14" />
-                    <stop offset="100%" stopColor="#09090B" stopOpacity="0.01" />
-                  </linearGradient>
-                </defs>
-
                 {/* Horizontal Gridlines & Y-Axis Ticks */}
                 {[
                   {
@@ -1037,7 +1113,11 @@ export function DeanOverviewView({
                       y1={tick.y}
                       x2={chartGeometry.W - chartGeometry.padR}
                       y2={tick.y}
-                      stroke={idx === arr.length - 1 ? "#E5E7EB" : "#F1F5F9"}
+                      stroke={
+                        idx === arr.length - 1
+                          ? "rgba(255,255,255,0.14)"
+                          : "rgba(255,255,255,0.06)"
+                      }
                       strokeDasharray={idx === arr.length - 1 ? undefined : "3 3"}
                       strokeWidth="1"
                     />
@@ -1045,20 +1125,51 @@ export function DeanOverviewView({
                       x={chartGeometry.padL - 8}
                       y={tick.y + 4}
                       textAnchor="end"
-                      className="fill-[#52525B] font-mono text-[11px]"
+                      className="fill-[#94A3B8] font-mono text-[11px]"
                     >
                       {tick.label}
                     </text>
                   </g>
                 ))}
 
-                {/* Smooth Gradient Fill & Curve */}
-                <path d={chartGeometry.areaPath} fill="url(#deanAreaFill)" />
+                {/* Average Reference Baseline */}
+                {chartGeometry.avgBaselineY !== null && (
+                  <g>
+                    <line
+                      x1={chartGeometry.padL}
+                      y1={chartGeometry.avgBaselineY}
+                      x2={chartGeometry.W - chartGeometry.padR}
+                      y2={chartGeometry.avgBaselineY}
+                      stroke="#94A3B8"
+                      strokeOpacity="0.32"
+                      strokeDasharray="4 4"
+                      strokeWidth="1"
+                    />
+                    <text
+                      x={chartGeometry.W - chartGeometry.padR}
+                      y={chartGeometry.avgBaselineY - 4}
+                      textAnchor="end"
+                      className="fill-[#94A3B8] font-mono text-[9px]"
+                    >
+                      avg{" "}
+                      {chartMetric === "count"
+                        ? Math.round(chartGeometry.avgVal * 10) / 10
+                        : `${Math.round(chartGeometry.avgVal)}m`}
+                    </text>
+                  </g>
+                )}
+
+                {/* Flat Translucent Area Fill & Smooth Stroke */}
+                <path
+                  d={chartGeometry.areaPath}
+                  fill="#8B5CF6"
+                  fillOpacity="0.13"
+                />
                 <path
                   d={chartGeometry.linePath}
                   fill="none"
-                  stroke="#09090B"
-                  strokeWidth="2.25"
+                  stroke="#8B5CF6"
+                  strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
@@ -1070,8 +1181,9 @@ export function DeanOverviewView({
                     y1={chartGeometry.padT}
                     x2={activeCoord.x}
                     y2={chartGeometry.bottomY}
-                    stroke="#A1A1AA"
-                    strokeDasharray="2 2"
+                    stroke="#8B5CF6"
+                    strokeOpacity="0.45"
+                    strokeDasharray="3 3"
                     strokeWidth="1"
                   />
                 )}
@@ -1089,15 +1201,25 @@ export function DeanOverviewView({
                   }
 
                   return (
-                    <circle
-                      key={`dot-${pt.key}`}
-                      cx={x}
-                      cy={y}
-                      r={isActive ? 5 : isPeak ? 4 : 3}
-                      fill={isActive || isPeak ? "#09090B" : "#FFFFFF"}
-                      stroke="#09090B"
-                      strokeWidth={isActive ? 2.5 : 1.75}
-                    />
+                    <g key={`dot-${pt.key}`}>
+                      {isActive && (
+                        <circle
+                          cx={x}
+                          cy={y}
+                          r={9}
+                          fill="#8B5CF6"
+                          fillOpacity="0.28"
+                        />
+                      )}
+                      <circle
+                        cx={x}
+                        cy={y}
+                        r={isActive ? 4.5 : isPeak ? 4 : 2.75}
+                        fill={isActive || isPeak ? "#8B5CF6" : "#0F1629"}
+                        stroke={isActive ? "#F8FAFC" : "#8B5CF6"}
+                        strokeWidth={isActive ? 2 : 1.75}
+                      />
+                    </g>
                   );
                 })}
 
@@ -1118,7 +1240,7 @@ export function DeanOverviewView({
                       x={x}
                       y={chartGeometry.H - 6}
                       textAnchor="middle"
-                      className="fill-[#3F3F46] font-mono text-[10px]"
+                      className="fill-[#94A3B8] font-mono text-[10px]"
                     >
                       {pt.label}
                     </text>
@@ -1155,35 +1277,482 @@ export function DeanOverviewView({
                   );
                 })}
               </svg>
+
+              {/* Floating Dark Glass Tooltip */}
+              {activeCoord && (
+                <div
+                  className={`pointer-events-none absolute z-10 -translate-x-1/2 rounded-lg border border-white/[0.15] bg-[#0B101E]/95 px-2.5 py-1.5 text-[11px] shadow-xl backdrop-blur-xl ${
+                    activeCoord.y < 64
+                      ? "translate-y-2.5"
+                      : "-translate-y-[calc(100%+10px)]"
+                  }`}
+                  style={{
+                    left: `${Math.min(
+                      84,
+                      Math.max(16, (activeCoord.x / chartGeometry.W) * 100)
+                    )}%`,
+                    top: `${(activeCoord.y / chartGeometry.H) * 100}%`,
+                  }}
+                >
+                  <div className="font-mono font-semibold text-[#F8FAFC]">
+                    {activeCoord.pt.label}
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-2 whitespace-nowrap">
+                    <span className="font-mono font-semibold text-[#8B5CF6]">
+                      {activeCoord.pt.count}{" "}
+                      {activeCoord.pt.count === 1 ? "entry" : "entries"}
+                    </span>
+                    {activeCoord.pt.count > 0 && (
+                      <span className="font-mono text-[#CBD5E1]">
+                        {formatLateDuration(activeCoord.pt.avgMinutes)} avg
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
-          <div className="mt-3 grid grid-cols-4 gap-2 pt-1">
+          {/* Severity Breakdown Sub-cards */}
+          <div className="mt-3 grid grid-cols-2 gap-2 pt-1 sm:grid-cols-4">
             {[
-              ["≤ 15m", trendData.severity.under15],
-              ["16–30m", trendData.severity.m16to30],
-              ["31–60m", trendData.severity.m31to60],
-              ["> 1 hr", trendData.severity.over1hr],
-            ].map(([label, val]) => (
+              {
+                label: "≤ 15m",
+                val: trendData.severity.under15,
+                dot: "bg-[#10B981]",
+              },
+              {
+                label: "16–30m",
+                val: trendData.severity.m16to30,
+                dot: "bg-[#06B6D4]",
+              },
+              {
+                label: "31–60m",
+                val: trendData.severity.m31to60,
+                dot: "bg-[#F59E0B]",
+              },
+              {
+                label: "> 1 hr",
+                val: trendData.severity.over1hr,
+                dot: "bg-[#EF4444]",
+              },
+            ].map((item) => (
               <div
-                key={label}
-                className="rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] px-2.5 py-1.5 text-center"
+                key={item.label}
+                className="glass-subcard px-2.5 py-2 text-center"
               >
-                <span className="block text-[11px] font-medium text-[#3F3F46]">
-                  {label}
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#94A3B8]">
+                  <span className={`h-1.5 w-1.5 rounded-full ${item.dot}`} />
+                  {item.label}
                 </span>
-                <span className="font-mono text-sm font-semibold text-[#09090B]">
-                  {val}
+                <span className="mt-0.5 block font-mono text-sm font-semibold text-[#F8FAFC]">
+                  {item.val}
                 </span>
               </div>
             ))}
           </div>
         </div>
+
+        {/* Right: Department-wise Overview */}
+        <div className="bw-card lg:col-span-5 p-5 flex flex-col justify-between">
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-blue-500/25 bg-blue-500/15 text-blue-400">
+                <BarChart3 className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[#F8FAFC]">
+                  Department-wise Overview
+                </h2>
+                <p className="text-xs text-[#94A3B8]">
+                  Click a bar to filter table
+                </p>
+              </div>
+            </div>
+            {department !== "all" && (
+              <button
+                type="button"
+                onClick={() => setDepartment("all")}
+                className="btn-white h-7 px-2.5 text-xs"
+              >
+                Show All
+              </button>
+            )}
+          </div>
+
+          {deptEntries.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center py-8 text-center text-xs text-[#94A3B8]">
+              No department late data in this range yet.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {deptEntries.map(([dept, count], idx) => {
+                const maxCount = deptEntries[0]?.[1] || 1;
+                const widthPct = Math.max(4, Math.round((count / maxCount) * 100));
+                const sharePct =
+                  totalDeptCount > 0
+                    ? Math.round((count / totalDeptCount) * 100)
+                    : 0;
+                const isSelected = department === dept;
+                const dimmed = department !== "all" && !isSelected;
+                const barColor =
+                  DEPT_BAR_PALETTE[idx % DEPT_BAR_PALETTE.length];
+
+                return (
+                  <button
+                    key={dept}
+                    type="button"
+                    onClick={() =>
+                      setDepartment((prev) => (prev === dept ? "all" : dept))
+                    }
+                    className={`group block w-full text-left transition-opacity ${
+                      dimmed ? "opacity-50 hover:opacity-85" : "opacity-100"
+                    }`}
+                  >
+                    <div className="mb-1.5 flex items-center justify-between text-xs">
+                      <span className="inline-flex items-center gap-2 font-semibold text-[#F8FAFC]">
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: barColor }}
+                        />
+                        <span>{dept}</span>
+                        {isSelected && (
+                          <span className="rounded bg-[#7C3AED] px-1.5 py-0.5 text-[10px] font-medium text-white">
+                            Filtered
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono text-[#94A3B8]">
+                        <strong className="text-[#F8FAFC]">{count}</strong> (
+                        {sharePct}%)
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full overflow-hidden rounded-full border border-white/[0.06] bg-white/[0.06]">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${widthPct}%`,
+                          backgroundColor: barColor,
+                        }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
+      {/* Secondary Executive Insights Row */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Top Late Students */}
+        <div className="bw-card lg:col-span-5 p-5 flex flex-col justify-between">
+          <div className="mb-3.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/15 text-amber-400">
+                <Award className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[#F8FAFC]">
+                  Top Late Students
+                </h2>
+                <p className="text-xs text-[#94A3B8]">
+                  {range === "today"
+                    ? "Most frequent arrivals today"
+                    : `Highest late days · ${rangeLabel}`}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {topLateStudents.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-[#0A0F1E]/60 py-8 text-xs text-[#94A3B8]">
+              No late entries in this window
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {topLateStudents.map((student, idx) => {
+                const rankBadgeClass =
+                  idx === 0
+                    ? "border-amber-500/35 bg-amber-500/15 text-amber-300"
+                    : idx === 1
+                    ? "border-slate-400/30 bg-slate-400/15 text-slate-200"
+                    : idx === 2
+                    ? "border-cyan-500/35 bg-cyan-500/15 text-cyan-300"
+                    : "border-white/[0.12] bg-white/[0.05] text-[#94A3B8]";
+
+                return (
+                  <div
+                    key={student.key}
+                    className="glass-subcard flex items-center justify-between gap-3 px-3 py-2.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-bold ${rankBadgeClass}`}
+                      >
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          {student.studentName === "UNREGISTERED" ? (
+                            <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                              UNREGISTERED
+                            </span>
+                          ) : (
+                            <span className="truncate text-xs font-semibold text-[#F8FAFC]">
+                              {student.studentName}
+                            </span>
+                          )}
+                          <span className="shrink-0 rounded-md border border-white/[0.08] bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-[#CBD5E1]">
+                            {student.department}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-[#94A3B8]">
+                          {student.regNo}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <span className="inline-flex items-center rounded-full border border-violet-500/30 bg-violet-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-violet-300">
+                        {student.daysLate}{" "}
+                        {student.daysLate === 1 ? "day" : "days"}
+                      </span>
+                      <div className="mt-0.5 font-mono text-[11px] text-[#94A3B8]">
+                        {
+                          getISTParts(new Date(student.latestTimestamp))
+                            .timeFormatted
+                        }
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Entry Mode Breakdown Donut */}
+        <div className="bw-card lg:col-span-3 p-5 flex flex-col justify-between">
+          <div className="mb-3 flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/15 text-emerald-400">
+              <PieChart className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">
+                Entry Mode Split
+              </h2>
+              <p className="text-xs text-[#94A3B8]">Scan vs manual log</p>
+            </div>
+          </div>
+
+          {(() => {
+            const { qr, noId, damagedQr } = trendData.reasons;
+            const total = qr + noId + damagedQr;
+            const r = 44;
+            const circumference = 2 * Math.PI * r;
+            const segments = [
+              { label: "QR Scan", count: qr, color: "#10B981" },
+              { label: "No ID Card", count: noId, color: "#F59E0B" },
+              { label: "Damaged QR", count: damagedQr, color: "#EF4444" },
+            ];
+            let accOffset = 0;
+
+            return (
+              <div className="flex flex-1 flex-col items-center justify-between gap-3">
+                <div className="relative flex h-28 w-28 items-center justify-center">
+                  <svg
+                    viewBox="0 0 116 116"
+                    className="h-28 w-28 -rotate-90"
+                    role="img"
+                    aria-label="Entry mode breakdown donut chart"
+                  >
+                    <circle
+                      cx={58}
+                      cy={58}
+                      r={r}
+                      fill="none"
+                      stroke="rgba(255,255,255,0.08)"
+                      strokeWidth={11}
+                    />
+                    {total > 0 &&
+                      segments.map((seg) => {
+                        if (seg.count <= 0) return null;
+                        const segLen = (seg.count / total) * circumference;
+                        const dashArray = `${segLen} ${circumference - segLen}`;
+                        const dashOffset = -accOffset;
+                        accOffset += segLen;
+                        return (
+                          <circle
+                            key={seg.label}
+                            cx={58}
+                            cy={58}
+                            r={r}
+                            fill="none"
+                            stroke={seg.color}
+                            strokeWidth={11}
+                            strokeDasharray={dashArray}
+                            strokeDashoffset={dashOffset}
+                            strokeLinecap="butt"
+                          />
+                        );
+                      })}
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                    <span className="font-mono text-lg font-bold text-[#F8FAFC]">
+                      {total > 0 ? `${Math.round((qr / total) * 100)}%` : "0"}
+                    </span>
+                    <span className="text-[10px] font-medium text-[#94A3B8]">
+                      {total > 0 ? `${total} total` : "No entries"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="w-full space-y-1.5">
+                  {segments.map((seg) => {
+                    const pct =
+                      total > 0 ? Math.round((seg.count / total) * 100) : 0;
+                    return (
+                      <div
+                        key={seg.label}
+                        className="flex items-center justify-between text-xs"
+                      >
+                        <span className="inline-flex items-center gap-2 text-[#CBD5E1]">
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ backgroundColor: seg.color }}
+                          />
+                          {seg.label}
+                        </span>
+                        <span className="font-mono text-[#94A3B8]">
+                          <strong className="text-[#F8FAFC]">{seg.count}</strong>{" "}
+                          ({pct}%)
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Live Alerts & Insights */}
+        <div className="bw-card lg:col-span-4 p-5 flex flex-col justify-between">
+          <div className="mb-3.5 flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/25 bg-cyan-500/15 text-cyan-400">
+              <Zap className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">
+                Live Alerts &amp; Insights
+              </h2>
+              <p className="text-xs text-[#94A3B8]">
+                Computed from active window
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 flex-1 flex flex-col justify-center">
+            {deptEntries.length > 0 ? (
+              (() => {
+                const [topDept, topDeptCount] = deptEntries[0];
+                const topShare =
+                  totalDeptCount > 0
+                    ? Math.round((topDeptCount / totalDeptCount) * 100)
+                    : 0;
+                return (
+                  <div className="glass-subcard flex items-start gap-2.5 p-3">
+                    <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#EF4444]" />
+                    <div className="text-xs leading-relaxed text-[#CBD5E1]">
+                      <span className="font-semibold text-[#F8FAFC]">
+                        {topDept}
+                      </span>{" "}
+                      leads late arrivals with{" "}
+                      <span className="font-mono font-semibold text-[#F8FAFC]">
+                        {topDeptCount}
+                      </span>{" "}
+                      ({topShare}% of department total).
+                    </div>
+                  </div>
+                );
+              })()
+            ) : (
+              <div className="glass-subcard flex items-start gap-2.5 p-3">
+                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#10B981]" />
+                <div className="text-xs leading-relaxed text-[#CBD5E1]">
+                  No department late-arrival spikes recorded in this window.
+                </div>
+              </div>
+            )}
+
+            {unregisteredEntryCount > 0 ? (
+              <div className="glass-subcard flex items-start gap-2.5 p-3">
+                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#F59E0B]" />
+                <div className="text-xs leading-relaxed text-[#CBD5E1]">
+                  <span className="font-mono font-semibold text-amber-300">
+                    {unregisteredEntryCount}
+                  </span>{" "}
+                  unregistered{" "}
+                  {unregisteredEntryCount === 1 ? "entry needs" : "entries need"}{" "}
+                  student database verification.
+                </div>
+              </div>
+            ) : (
+              <div className="glass-subcard flex items-start gap-2.5 p-3">
+                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#10B981]" />
+                <div className="text-xs leading-relaxed text-[#CBD5E1]">
+                  All students in the current view are verified in the database.
+                </div>
+              </div>
+            )}
+
+            <div className="glass-subcard flex items-start gap-2.5 p-3">
+              <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#8B5CF6]" />
+              <div className="text-xs leading-relaxed text-[#CBD5E1]">
+                {kpis.repeatOffenders > 0 && uniqueStudentCount > 0 ? (
+                  <>
+                    <span className="font-mono font-semibold text-violet-300">
+                      {kpis.repeatOffenders}
+                    </span>{" "}
+                    repeat{" "}
+                    {kpis.repeatOffenders === 1 ? "offender" : "offenders"} (
+                    {Math.round((kpis.repeatOffenders / uniqueStudentCount) * 100)}
+                    % of unique late students) reached 3+ occurrences.
+                  </>
+                ) : trendData.peakCount > 0 ? (
+                  <>
+                    Peak late window occurred at{" "}
+                    <span className="font-mono font-semibold text-[#F8FAFC]">
+                      {trendData.peakLabel}
+                    </span>{" "}
+                    with{" "}
+                    <span className="font-mono font-semibold text-[#F8FAFC]">
+                      {trendData.peakCount}
+                    </span>{" "}
+                    arrivals; avg delay{" "}
+                    <span className="font-mono font-semibold text-[#F8FAFC]">
+                      {formatLateDuration(kpis.avgMinutesLate)}
+                    </span>
+                    .
+                  </>
+                ) : (
+                  <>
+                    Repeat-offender tracking and peak arrival insights update
+                    automatically as entries arrive.
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Filter Toolbar */}
       <div className="bw-card flex flex-col gap-3 p-3.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-1">
+          <div className="inline-flex rounded-lg border border-white/[0.09] bg-[#0A0F1E]/80 p-1">
             {(
               [
                 ["today", "Today"],
@@ -1204,8 +1773,8 @@ export function DeanOverviewView({
                 }}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
                   range === key
-                    ? "bg-[#09090B] text-white"
-                    : "text-[#3F3F46] hover:text-[#09090B]"
+                    ? "bg-[#7C3AED] text-white shadow-sm"
+                    : "text-[#94A3B8] hover:text-[#F8FAFC]"
                 }`}
               >
                 {label}
@@ -1249,8 +1818,8 @@ export function DeanOverviewView({
             onClick={() => setUnregisteredOnly((v) => !v)}
             className={`h-9 rounded-lg border px-3 text-xs font-medium transition-all ${
               unregisteredOnly
-                ? "border-amber-400 bg-amber-100 text-amber-900"
-                : "border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46] hover:text-[#09090B]"
+                ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                : "border-white/[0.12] bg-white/[0.04] text-[#CBD5E1] hover:bg-white/[0.08] hover:text-[#F8FAFC]"
             }`}
           >
             Unregistered Only
@@ -1264,7 +1833,7 @@ export function DeanOverviewView({
           }
           className="btn-white inline-flex h-9 items-center gap-1.5 self-start px-3 text-xs lg:self-auto"
         >
-          <ArrowUpDown className="h-3.5 w-3.5 text-[#3F3F46]" />
+          <ArrowUpDown className="h-3.5 w-3.5 text-[#94A3B8]" />
           <span>
             Sort:{" "}
             {sortBy === "recent"
@@ -1277,16 +1846,17 @@ export function DeanOverviewView({
       </div>
 
       {truncated && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/15 px-4 py-2 text-xs font-medium text-amber-200 backdrop-blur-md">
           Showing the latest 2,500 records. Narrow the date range or department filter to inspect older entries.
         </div>
       )}
 
+      {/* Attendance Data Table */}
       <div className="bw-card overflow-hidden">
         {isGrouped && !loading && groupedStudents.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] bg-[#FAFAFA]/80 px-4 py-2 text-[11px] text-[#52525B]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0A0F1E]/75 px-4 py-2 text-[11px] text-[#94A3B8]">
             <span>
-              <strong className="font-semibold text-[#09090B]">
+              <strong className="font-semibold text-[#F8FAFC]">
                 {groupedStudents.length}
               </strong>{" "}
               unique {groupedStudents.length === 1 ? "student" : "students"} ·{" "}
@@ -1299,7 +1869,7 @@ export function DeanOverviewView({
           {isGrouped ? (
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                   <th className="px-4 py-3 font-medium">Register No</th>
                   <th className="px-4 py-3 font-medium">Student Name</th>
                   <th className="px-4 py-3 font-medium">Department</th>
@@ -1311,12 +1881,12 @@ export function DeanOverviewView({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
+              <tbody className="divide-y divide-white/[0.06]">
                 {loading ? (
                   <tr>
                     <td
                       colSpan={7}
-                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                     >
                       Loading college-wide records...
                     </td>
@@ -1325,7 +1895,7 @@ export function DeanOverviewView({
                   <tr>
                     <td
                       colSpan={7}
-                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                     >
                       No late entries found for the selected filters.
                     </td>
@@ -1341,11 +1911,11 @@ export function DeanOverviewView({
                       <Fragment key={group.key}>
                         <tr
                           onClick={() => toggleExpand(group.key)}
-                          className={`cursor-pointer transition-colors hover:bg-[#FAFAFA] ${
-                            isExpanded ? "bg-[#FAFAFA]" : ""
+                          className={`cursor-pointer transition-colors hover:bg-white/[0.04] ${
+                            isExpanded ? "bg-white/[0.05]" : ""
                           }`}
                         >
-                          <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#09090B]">
+                          <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#F8FAFC]">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1357,18 +1927,18 @@ export function DeanOverviewView({
                               className="inline-flex items-center gap-2 text-left"
                             >
                               {isExpanded ? (
-                                <ChevronDown className="h-3.5 w-3.5 text-[#09090B]" />
+                                <ChevronDown className="h-3.5 w-3.5 text-[#8B5CF6]" />
                               ) : (
-                                <ChevronRight className="h-3.5 w-3.5 text-[#71717A]" />
+                                <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8]" />
                               )}
                               <span>{group.regNo}</span>
                             </button>
                           </td>
-                          <td className="px-4 py-3 font-medium text-[#09090B]">
+                          <td className="px-4 py-3 font-medium text-[#F8FAFC]">
                             <div className="flex flex-wrap items-center gap-1.5">
                               {isUnregistered ? (
                                 <>
-                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                                  <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold text-amber-300">
                                     UNREGISTERED
                                   </span>
                                   {role === "SUPER_ADMIN" && (
@@ -1379,9 +1949,9 @@ export function DeanOverviewView({
                                         setResolvingEntry(group.entries[0]);
                                         setResolveName("");
                                       }}
-                                      className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2 py-0.5 text-xs font-medium text-[#09090B] hover:bg-[#FAFAFA]"
+                                      className="inline-flex items-center gap-1 rounded-md border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.12]"
                                     >
-                                      <UserPlus className="h-3 w-3" />
+                                      <UserPlus className="h-3 w-3 text-[#8B5CF6]" />
                                       <span>Add to DB</span>
                                     </button>
                                   )}
@@ -1390,24 +1960,24 @@ export function DeanOverviewView({
                                 <span>{group.studentName}</span>
                               )}
                               {manualCount > 0 && (
-                                <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#52525B]">
+                                <span className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
                                   {manualCount} Manual
                                 </span>
                               )}
                             </div>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 font-medium text-[#09090B]">
+                          <td className="whitespace-nowrap px-4 py-3 font-medium text-[#CBD5E1]">
                             {group.department}
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
+                          <td className="whitespace-nowrap px-4 py-3 text-[#94A3B8]">
                             {formatYearLabel(group.yearOfStudy)}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3">
                             <span
                               className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
                                 group.daysLate >= 3
-                                  ? "border-amber-200 bg-amber-100 text-amber-900"
-                                  : "border-[#E5E7EB] bg-[#F4F4F5] text-[#09090B]"
+                                  ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
+                                  : "border-white/[0.1] bg-white/[0.05] text-[#CBD5E1]"
                               }`}
                             >
                               <span className="font-mono font-semibold">
@@ -1416,7 +1986,7 @@ export function DeanOverviewView({
                               <span>{group.daysLate === 1 ? "day" : "days"}</span>
                             </span>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#94A3B8]">
                             {formatShortIstDate(group.latestDateKey)} ·{" "}
                             {
                               getISTParts(new Date(group.latestTimestamp))
@@ -1424,10 +1994,10 @@ export function DeanOverviewView({
                             }
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right">
-                            <div className="font-mono font-medium text-[#09090B]">
+                            <div className="font-mono font-medium text-[#F8FAFC]">
                               {formatLateDuration(group.avgMinutesLate)} avg
                             </div>
-                            <div className="font-mono text-[11px] text-[#71717A]">
+                            <div className="font-mono text-[11px] text-[#94A3B8]">
                               Total {formatLateDuration(group.totalMinutesLate)}
                             </div>
                           </td>
@@ -1452,7 +2022,7 @@ export function DeanOverviewView({
           ) : (
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                   <th className="px-4 py-3 font-medium">Date &amp; Time</th>
                   <th className="px-4 py-3 font-medium">Register No</th>
                   <th className="px-4 py-3 font-medium">Student Name</th>
@@ -1464,12 +2034,12 @@ export function DeanOverviewView({
                   <th className="px-4 py-3 font-medium text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
+              <tbody className="divide-y divide-white/[0.06]">
                 {loading ? (
                   <tr>
                     <td
                       colSpan={7}
-                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                     >
                       Loading college-wide records...
                     </td>
@@ -1478,7 +2048,7 @@ export function DeanOverviewView({
                   <tr>
                     <td
                       colSpan={7}
-                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                     >
                       No late entries found for the selected filters.
                     </td>
@@ -1490,20 +2060,20 @@ export function DeanOverviewView({
                     return (
                       <tr
                         key={entry.id}
-                        className="transition-colors hover:bg-[#FAFAFA]"
+                        className="transition-colors hover:bg-white/[0.04]"
                       >
-                        <td className="whitespace-nowrap px-4 py-3 font-mono text-[#3F3F46]">
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-[#94A3B8]">
                           {entry.dateKey} ·{" "}
                           {getISTParts(new Date(entry.timestamp)).timeFormatted}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#09090B]">
+                        <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#F8FAFC]">
                           {entry.regNo}
                         </td>
-                        <td className="px-4 py-3 font-medium text-[#09090B]">
+                        <td className="px-4 py-3 font-medium text-[#F8FAFC]">
                           <div className="flex flex-wrap items-center gap-1.5">
                             {isUnregistered ? (
                               <>
-                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                                <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold text-amber-300">
                                   UNREGISTERED
                                 </span>
                                 {role === "SUPER_ADMIN" && (
@@ -1513,9 +2083,9 @@ export function DeanOverviewView({
                                       setResolvingEntry(entry);
                                       setResolveName("");
                                     }}
-                                    className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-white px-2 py-0.5 text-xs font-medium text-[#09090B] hover:bg-[#FAFAFA]"
+                                    className="inline-flex items-center gap-1 rounded-md border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.12]"
                                   >
-                                    <UserPlus className="h-3 w-3" />
+                                    <UserPlus className="h-3 w-3 text-[#8B5CF6]" />
                                     <span>Add to DB</span>
                                   </button>
                                 )}
@@ -1524,31 +2094,31 @@ export function DeanOverviewView({
                               <span>{entry.studentName}</span>
                             )}
                             {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
-                              <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#3F3F46]">
+                              <span className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
                                 {formatEntryReason(entry.entryReason)}
                               </span>
                             )}
                             {(entry.repeatCount ?? 0) >= 3 && (
-                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              <span className="rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
                                 {entry.repeatCount}x
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 font-medium text-[#09090B]">
+                        <td className="whitespace-nowrap px-4 py-3 font-medium text-[#CBD5E1]">
                           {entry.department}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
+                        <td className="whitespace-nowrap px-4 py-3 text-[#94A3B8]">
                           {formatYearLabel(entry.yearOfStudy)}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">
+                        <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#F8FAFC]">
                           {formatLateDuration(entry.minutesLate)}
                         </td>
                         <td className="whitespace-nowrap px-4 py-3 text-right">
                           <button
                             type="button"
                             onClick={() => requestDeleteEntry(entry)}
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-red-500 hover:bg-red-50 hover:text-red-700"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-[#EF4444] transition-colors hover:bg-rose-500/15 hover:text-rose-300"
                             title="Delete record"
                             aria-label={`Delete late entry for ${entry.regNo}`}
                           >
@@ -1567,7 +2137,7 @@ export function DeanOverviewView({
 
       {resolvingEntry && !confirmState && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4"
           onClick={(e) => {
             if (!resolving && e.target === e.currentTarget) {
               setResolvingEntry(null);
@@ -1578,15 +2148,15 @@ export function DeanOverviewView({
             role="dialog"
             aria-modal="true"
             onSubmit={handleResolveToDb}
-            className="bw-card w-full max-w-sm p-5 space-y-4 shadow-lg"
+            className="bw-card w-full max-w-sm border-white/[0.14] p-5 space-y-4"
           >
             <div>
-              <h3 className="text-sm font-semibold text-[#09090B]">
+              <h3 className="text-sm font-semibold text-[#F8FAFC]">
                 Add Student to Database
               </h3>
-              <p className="mt-1 text-xs text-[#3F3F46]">
+              <p className="mt-1 text-xs text-[#94A3B8]">
                 Register No:{" "}
-                <span className="font-mono font-medium text-[#09090B]">
+                <span className="font-mono font-medium text-[#F8FAFC]">
                   {resolvingEntry.regNo}
                 </span>{" "}
                 ({resolvingEntry.department})
@@ -1594,7 +2164,7 @@ export function DeanOverviewView({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Official Student Name
               </label>
               <input
@@ -1608,12 +2178,12 @@ export function DeanOverviewView({
               />
             </div>
 
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={resolving}
                 onClick={() => setResolvingEntry(null)}
-                className="btn-white h-9 px-3 text-xs"
+                className="btn-white h-9 px-3.5 text-xs"
               >
                 Cancel
               </button>

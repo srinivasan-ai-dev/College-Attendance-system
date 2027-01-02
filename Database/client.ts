@@ -16,7 +16,7 @@ function buildPoolerSafeUrl(): string | undefined {
         u.searchParams.set("pgbouncer", "true");
       }
       if (!u.searchParams.has("connection_limit")) {
-        u.searchParams.set("connection_limit", "1");
+        u.searchParams.set("connection_limit", "5");
       }
       if (!u.searchParams.has("connect_timeout")) {
         u.searchParams.set("connect_timeout", "15");

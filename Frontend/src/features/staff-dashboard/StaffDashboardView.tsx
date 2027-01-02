@@ -57,6 +57,100 @@ interface StaffDashboardViewProps {
 type DateRange = "today" | "7d" | "30d";
 type YearFilter = "all" | "1" | "2" | "3" | "4" | "5";
 
+function buildSmoothAreaPaths(
+  pts: Array<{ x: number; y: number }>,
+  bottomY: number
+): { linePath: string; areaPath: string } {
+  if (pts.length === 0) return { linePath: "", areaPath: "" };
+  if (pts.length === 1) {
+    const p = pts[0];
+    return {
+      linePath: `M ${p.x - 16} ${p.y} L ${p.x + 16} ${p.y}`,
+      areaPath: `M ${p.x - 16} ${bottomY} L ${p.x - 16} ${p.y} L ${
+        p.x + 16
+      } ${p.y} L ${p.x + 16} ${bottomY} Z`,
+    };
+  }
+
+  let linePath = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const midX = ((prev.x + curr.x) / 2).toFixed(1);
+    linePath += ` C ${midX} ${prev.y.toFixed(1)}, ${midX} ${curr.y.toFixed(
+      1
+    )}, ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
+  }
+
+  const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(
+    1
+  )} ${bottomY.toFixed(1)} L ${pts[0].x.toFixed(1)} ${bottomY.toFixed(1)} Z`;
+  return { linePath, areaPath };
+}
+
+function MiniSparkline({
+  values,
+  color,
+}: {
+  values: number[];
+  color: string;
+}) {
+  const W = 140;
+  const H = 26;
+  const padX = 2;
+  const padY = 4;
+  const bottomY = H - 2;
+  const normalized = values.length === 1 ? [values[0], values[0]] : values;
+  const maxVal = normalized.length > 0 ? Math.max(...normalized) : 0;
+
+  if (normalized.length < 2 || maxVal <= 0) {
+    return (
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="mt-3 h-6 w-full overflow-visible"
+        aria-hidden="true"
+      >
+        <line
+          x1={padX}
+          y1={bottomY}
+          x2={W - padX}
+          y2={bottomY}
+          stroke={color}
+          strokeOpacity="0.3"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+
+  const plotW = W - padX * 2;
+  const plotH = bottomY - padY;
+  const pts = normalized.map((v, i) => ({
+    x: padX + (i / (normalized.length - 1)) * plotW,
+    y: bottomY - (v / maxVal) * plotH,
+  }));
+  const { linePath, areaPath } = buildSmoothAreaPaths(pts, bottomY);
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="mt-3 h-6 w-full overflow-visible"
+      aria-hidden="true"
+    >
+      <path d={areaPath} fill={color} fillOpacity="0.14" />
+      <path
+        d={linePath}
+        fill="none"
+        stroke={color}
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function StaffDashboardView({
   initialDepartment,
   departments,
@@ -331,6 +425,112 @@ export function StaffDashboardView({
     [entries, groupedSort, isGrouped]
   );
 
+  const sparklineSeries = useMemo(() => {
+    const counts: number[] = [];
+    const repeats: number[] = [];
+    const avgMinutes: number[] = [];
+
+    if (entries.length === 0) {
+      return { counts, repeats, avgMinutes };
+    }
+
+    type BucketAcc = {
+      count: number;
+      totalMins: number;
+      repeatStudents: Set<string>;
+    };
+
+    const addEntry = (b: BucketAcc, e: ReportEntry) => {
+      b.count += 1;
+      b.totalMins += e.minutesLate;
+      if ((e.repeatCount ?? 0) >= 3) {
+        b.repeatStudents.add(`${e.regNo}::${e.department}`);
+      }
+    };
+
+    if (range === "today") {
+      let minSlot = 47;
+      let maxSlot = 0;
+      for (const e of entries) {
+        const { hour, minute } = getISTParts(new Date(e.timestamp));
+        const slotIdx = hour * 2 + (minute >= 30 ? 1 : 0);
+        if (slotIdx < minSlot) minSlot = slotIdx;
+        if (slotIdx > maxSlot) maxSlot = slotIdx;
+      }
+
+      if (maxSlot - minSlot <= 12) {
+        const isNormalMorning = minSlot >= 15 && maxSlot <= 30;
+        const startSlot = isNormalMorning
+          ? Math.min(17, minSlot)
+          : Math.max(0, minSlot - 2);
+        const endSlot = isNormalMorning
+          ? Math.max(23, maxSlot)
+          : Math.min(47, Math.max(startSlot + 5, maxSlot + 2));
+
+        const buckets = new Map<number, BucketAcc>();
+        for (const e of entries) {
+          const { hour, minute } = getISTParts(new Date(e.timestamp));
+          const slotIdx = hour * 2 + (minute >= 30 ? 1 : 0);
+          let cur = buckets.get(slotIdx);
+          if (!cur) {
+            cur = { count: 0, totalMins: 0, repeatStudents: new Set() };
+            buckets.set(slotIdx, cur);
+          }
+          addEntry(cur, e);
+        }
+
+        for (let s = startSlot; s <= endSlot; s++) {
+          const b = buckets.get(s);
+          counts.push(b?.count || 0);
+          repeats.push(b ? b.repeatStudents.size : 0);
+          avgMinutes.push(b ? Math.round(b.totalMins / b.count) : 0);
+        }
+      } else {
+        const startHour = Math.floor(minSlot / 2);
+        const endHour = Math.floor(maxSlot / 2);
+        const buckets = new Map<number, BucketAcc>();
+        for (const e of entries) {
+          const { hour } = getISTParts(new Date(e.timestamp));
+          let cur = buckets.get(hour);
+          if (!cur) {
+            cur = { count: 0, totalMins: 0, repeatStudents: new Set() };
+            buckets.set(hour, cur);
+          }
+          addEntry(cur, e);
+        }
+
+        for (let h = startHour; h <= endHour; h++) {
+          const b = buckets.get(h);
+          counts.push(b?.count || 0);
+          repeats.push(b ? b.repeatStudents.size : 0);
+          avgMinutes.push(b ? Math.round(b.totalMins / b.count) : 0);
+        }
+      }
+    } else {
+      const days = range === "7d" ? 7 : 30;
+      const now = Date.now();
+      const byDate = new Map<string, BucketAcc>();
+      for (const e of entries) {
+        let cur = byDate.get(e.dateKey);
+        if (!cur) {
+          cur = { count: 0, totalMins: 0, repeatStudents: new Set() };
+          byDate.set(e.dateKey, cur);
+        }
+        addEntry(cur, e);
+      }
+
+      for (let i = days - 1; i >= 0; i--) {
+        const { dateKey } = getISTParts(new Date(now - i * 86400000));
+        const b = byDate.get(dateKey);
+        counts.push(b?.count || 0);
+        repeats.push(b ? b.repeatStudents.size : 0);
+        avgMinutes.push(b ? Math.round(b.totalMins / b.count) : 0);
+      }
+    }
+
+    return { counts, repeats, avgMinutes };
+  }, [entries, range]);
+
   useEffect(() => {
     setExpandedKeys(new Set());
   }, [range]);
@@ -388,13 +588,13 @@ export function StaffDashboardView({
   };
 
   return (
-    <main className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 space-y-5">
+    <main className="mx-auto max-w-[1280px] px-4 py-6 sm:px-6 space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
+          <h1 className="text-xl font-semibold tracking-tight text-[#F8FAFC]">
             {selectedDept} Department — Late Comers
           </h1>
-          <p className="mt-1 text-sm text-[#3F3F46]">
+          <p className="mt-1 text-sm text-[#94A3B8]">
             Department-scoped late attendance overview &amp; reports
           </p>
         </div>
@@ -403,7 +603,7 @@ export function StaffDashboardView({
           <button
             type="button"
             onClick={() => void fetchReport(false)}
-            className="btn-white inline-flex h-10 items-center gap-1.5 px-3 text-xs"
+            className="btn-white inline-flex h-10 items-center gap-1.5 px-3.5 text-xs"
             title="Refresh now"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -437,58 +637,69 @@ export function StaffDashboardView({
       </div>
 
       {errorMsg && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/15 px-4 py-2.5 text-xs font-medium text-rose-200 backdrop-blur-md">
           {errorMsg}
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="bw-card p-4 flex items-center justify-between">
-          <div>
-            <span className="text-xs font-medium text-[#3F3F46]">
-              Total Late Entries
-            </span>
-            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
-              {kpis.totalEntries}
-            </p>
+      {/* Top Glass KPI Cards */}
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+        <div className="bw-card p-4 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="text-xs font-medium text-[#94A3B8]">
+                Total Late Entries
+              </span>
+              <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#F8FAFC]">
+                {kpis.totalEntries}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-blue-500/25 bg-blue-500/15 text-blue-400">
+              <Users className="h-4 w-4" />
+            </div>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
-            <Users className="h-4 w-4" />
-          </div>
+          <MiniSparkline values={sparklineSeries.counts} color="#3B82F6" />
         </div>
 
-        <div className="bw-card p-4 flex items-center justify-between">
-          <div>
-            <span className="text-xs font-medium text-[#3F3F46]">
-              Repeat Offenders (≥ 3x)
-            </span>
-            <p className="mt-1.5 font-mono text-2xl font-semibold text-[#09090B]">
-              {kpis.repeatOffenders}
-            </p>
+        <div className="bw-card p-4 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="text-xs font-medium text-[#94A3B8]">
+                Repeat Offenders (&ge; 3x)
+              </span>
+              <p className="mt-1.5 font-mono text-2xl font-bold tracking-tight text-[#F8FAFC]">
+                {kpis.repeatOffenders}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-500/25 bg-violet-500/15 text-violet-400">
+              <AlertCircle className="h-4 w-4" />
+            </div>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
-            <AlertCircle className="h-4 w-4" />
-          </div>
+          <MiniSparkline values={sparklineSeries.repeats} color="#8B5CF6" />
         </div>
 
-        <div className="bw-card p-4 flex items-center justify-between">
-          <div>
-            <span className="text-xs font-medium text-[#3F3F46]">
-              Average Late Duration
-            </span>
-            <p className="mt-1.5 font-mono text-xl sm:text-2xl font-semibold text-[#09090B]">
-              {formatLateDuration(kpis.avgMinutesLate)}
-            </p>
+        <div className="bw-card p-4 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="text-xs font-medium text-[#94A3B8]">
+                Average Late Duration
+              </span>
+              <p className="mt-1.5 font-mono text-xl sm:text-2xl font-bold tracking-tight text-[#F8FAFC]">
+                {formatLateDuration(kpis.avgMinutesLate)}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/15 text-emerald-400">
+              <Clock className="h-4 w-4" />
+            </div>
           </div>
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
-            <Clock className="h-4 w-4" />
-          </div>
+          <MiniSparkline values={sparklineSeries.avgMinutes} color="#10B981" />
         </div>
       </div>
 
+      {/* Filter Toolbar */}
       <div className="bw-card flex flex-col gap-3 p-3.5 md:flex-row md:items-center md:justify-between">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex rounded-lg border border-[#E5E7EB] bg-[#FAFAFA] p-1">
+          <div className="inline-flex rounded-lg border border-white/[0.09] bg-[#0A0F1E]/80 p-1">
             {(
               [
                 ["today", "Today"],
@@ -502,8 +713,8 @@ export function StaffDashboardView({
                 onClick={() => setRange(key)}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-all ${
                   range === key
-                    ? "bg-[#09090B] text-white shadow-sm"
-                    : "text-[#3F3F46] hover:text-[#09090B]"
+                    ? "bg-[#7C3AED] text-white shadow-sm"
+                    : "text-[#94A3B8] hover:text-[#F8FAFC]"
                 }`}
               >
                 {label}
@@ -535,7 +746,7 @@ export function StaffDashboardView({
               }
               className="btn-white inline-flex h-9 items-center gap-1.5 px-3 text-xs"
             >
-              <ArrowUpDown className="h-3.5 w-3.5 text-[#3F3F46]" />
+              <ArrowUpDown className="h-3.5 w-3.5 text-[#94A3B8]" />
               <span>
                 Sort: {groupedSort === "days" ? "Highest Late Days" : "Most Recent"}
               </span>
@@ -544,7 +755,7 @@ export function StaffDashboardView({
         </div>
 
         <div className="relative w-full md:w-72">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#3F3F46]" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" />
           <input
             type="text"
             value={search}
@@ -556,7 +767,7 @@ export function StaffDashboardView({
             <button
               type="button"
               onClick={() => setSearch("")}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#3F3F46] hover:text-[#09090B]"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#F8FAFC]"
               aria-label="Clear search"
             >
               <X className="h-3.5 w-3.5" />
@@ -566,16 +777,17 @@ export function StaffDashboardView({
       </div>
 
       {truncated && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/15 px-4 py-2 text-xs font-medium text-amber-200 backdrop-blur-md">
           Showing the latest 2,500 records. Narrow the date range or search filter to see older entries.
         </div>
       )}
 
+      {/* Attendance Data Table */}
       <div className="bw-card overflow-hidden">
         {isGrouped && !loading && groupedStudents.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] bg-[#FAFAFA]/80 px-4 py-2 text-[11px] text-[#52525B]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0A0F1E]/75 px-4 py-2 text-[11px] text-[#94A3B8]">
             <span>
-              <strong className="font-semibold text-[#09090B]">
+              <strong className="font-semibold text-[#F8FAFC]">
                 {groupedStudents.length}
               </strong>{" "}
               unique {groupedStudents.length === 1 ? "student" : "students"} ·{" "}
@@ -588,7 +800,7 @@ export function StaffDashboardView({
           {isGrouped ? (
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                   <th className="px-4 py-3 font-medium">Register No</th>
                   <th className="px-4 py-3 font-medium">Student Name</th>
                   <th className="px-4 py-3 font-medium">Year</th>
@@ -599,12 +811,12 @@ export function StaffDashboardView({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
+              <tbody className="divide-y divide-white/[0.06]">
                 {loading ? (
                   <tr>
                     <td
                       colSpan={6}
-                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                     >
                       Loading attendance records...
                     </td>
@@ -613,7 +825,7 @@ export function StaffDashboardView({
                   <tr>
                     <td
                       colSpan={6}
-                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                     >
                       No late entries found for the selected filters.
                     </td>
@@ -628,11 +840,11 @@ export function StaffDashboardView({
                       <Fragment key={group.key}>
                         <tr
                           onClick={() => toggleExpand(group.key)}
-                          className={`cursor-pointer transition-colors hover:bg-[#FAFAFA] ${
-                            isExpanded ? "bg-[#FAFAFA]" : ""
+                          className={`cursor-pointer transition-colors hover:bg-white/[0.04] ${
+                            isExpanded ? "bg-white/[0.05]" : ""
                           }`}
                         >
-                          <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#09090B]">
+                          <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#F8FAFC]">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -644,38 +856,38 @@ export function StaffDashboardView({
                               className="inline-flex items-center gap-2 text-left"
                             >
                               {isExpanded ? (
-                                <ChevronDown className="h-3.5 w-3.5 text-[#09090B]" />
+                                <ChevronDown className="h-3.5 w-3.5 text-[#8B5CF6]" />
                               ) : (
-                                <ChevronRight className="h-3.5 w-3.5 text-[#71717A]" />
+                                <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8]" />
                               )}
                               <span>{group.regNo}</span>
                             </button>
                           </td>
-                          <td className="px-4 py-3 font-medium text-[#09090B]">
+                          <td className="px-4 py-3 font-medium text-[#F8FAFC]">
                             <div className="flex flex-wrap items-center gap-1.5">
                               {group.studentName === "UNREGISTERED" ? (
-                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                                <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold text-amber-300">
                                   UNREGISTERED
                                 </span>
                               ) : (
                                 <span>{group.studentName}</span>
                               )}
                               {manualCount > 0 && (
-                                <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#52525B]">
+                                <span className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
                                   {manualCount} Manual
                                 </span>
                               )}
                             </div>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
+                          <td className="whitespace-nowrap px-4 py-3 text-[#94A3B8]">
                             {formatYearLabel(group.yearOfStudy)}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3">
                             <span
                               className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
                                 group.daysLate >= 3
-                                  ? "border-amber-200 bg-amber-100 text-amber-900"
-                                  : "border-[#E5E7EB] bg-[#F4F4F5] text-[#09090B]"
+                                  ? "border-amber-500/30 bg-amber-500/15 text-amber-300"
+                                  : "border-white/[0.1] bg-white/[0.05] text-[#CBD5E1]"
                               }`}
                             >
                               <span className="font-mono font-semibold">
@@ -684,7 +896,7 @@ export function StaffDashboardView({
                               <span>{group.daysLate === 1 ? "day" : "days"}</span>
                             </span>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#94A3B8]">
                             {formatShortIstDate(group.latestDateKey)} ·{" "}
                             {
                               getISTParts(new Date(group.latestTimestamp))
@@ -692,10 +904,10 @@ export function StaffDashboardView({
                             }
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right">
-                            <div className="font-mono font-medium text-[#09090B]">
+                            <div className="font-mono font-medium text-[#F8FAFC]">
                               {formatLateDuration(group.avgMinutesLate)} avg
                             </div>
-                            <div className="font-mono text-[11px] text-[#71717A]">
+                            <div className="font-mono text-[11px] text-[#94A3B8]">
                               Total {formatLateDuration(group.totalMinutesLate)}
                             </div>
                           </td>
@@ -719,7 +931,7 @@ export function StaffDashboardView({
           ) : (
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                   <th className="px-4 py-3 font-medium">Date &amp; Time</th>
                   <th className="px-4 py-3 font-medium">Register No</th>
                   <th className="px-4 py-3 font-medium">Student Name</th>
@@ -729,12 +941,12 @@ export function StaffDashboardView({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
+              <tbody className="divide-y divide-white/[0.06]">
                 {loading ? (
                   <tr>
                     <td
                       colSpan={5}
-                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                     >
                       Loading attendance records...
                     </td>
@@ -743,7 +955,7 @@ export function StaffDashboardView({
                   <tr>
                     <td
                       colSpan={5}
-                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                     >
                       No late entries found for the selected filters.
                     </td>
@@ -752,40 +964,40 @@ export function StaffDashboardView({
                   entries.map((entry) => (
                     <tr
                       key={entry.id}
-                      className="transition-colors hover:bg-[#FAFAFA]"
+                      className="transition-colors hover:bg-white/[0.04]"
                     >
-                      <td className="whitespace-nowrap px-4 py-3 font-mono text-[#3F3F46]">
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-[#94A3B8]">
                         {entry.dateKey} ·{" "}
                         {getISTParts(new Date(entry.timestamp)).timeFormatted}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#09090B]">
+                      <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-[#F8FAFC]">
                         {entry.regNo}
                       </td>
-                      <td className="px-4 py-3 font-medium text-[#09090B]">
+                      <td className="px-4 py-3 font-medium text-[#F8FAFC]">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {entry.studentName === "UNREGISTERED" ? (
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                            <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-xs font-semibold text-amber-300">
                               UNREGISTERED
                             </span>
                           ) : (
                             <span>{entry.studentName}</span>
                           )}
                           {entry.entryReason && entry.entryReason !== "QR_SCAN" && (
-                            <span className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 text-[11px] font-medium text-[#3F3F46]">
+                            <span className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#CBD5E1]">
                               {formatEntryReason(entry.entryReason)}
                             </span>
                           )}
                           {(entry.repeatCount ?? 0) >= 3 && (
-                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                            <span className="rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
                               {entry.repeatCount}x
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-[#3F3F46]">
+                      <td className="whitespace-nowrap px-4 py-3 text-[#94A3B8]">
                         {formatYearLabel(entry.yearOfStudy)}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#09090B]">
+                      <td className="whitespace-nowrap px-4 py-3 text-right font-mono font-medium text-[#F8FAFC]">
                         {formatLateDuration(entry.minutesLate)}
                       </td>
                     </tr>

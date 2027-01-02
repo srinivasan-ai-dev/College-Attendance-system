@@ -59,28 +59,28 @@ export function TopNav({
   const title = role === "CEO" ? "GatePass Platform" : collegeName;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-[#E5E7EB] bg-[#FFFFFF]/95 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#070A12]/80 backdrop-blur-xl">
       <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between px-4 sm:px-6">
         <div className="flex items-center gap-3 min-w-0">
           <img
             src="/logo.jpg"
             alt="GatePass AU Logo"
-            className="h-8 w-8 shrink-0 rounded-lg border border-[#E5E7EB] object-cover"
+            className="h-8 w-8 shrink-0 rounded-lg border border-white/[0.12] bg-[#0F1629]/80 object-cover"
           />
           <div className="min-w-0">
-            <span className="block truncate text-sm font-semibold tracking-tight text-[#09090B]">
+            <span className="block truncate text-sm font-semibold tracking-tight text-[#F8FAFC]">
               {title}
             </span>
           </div>
 
           {role === "SUPER_ADMIN" && (
-            <nav className="hidden md:flex items-center gap-1 ml-3 border-l border-[#E5E7EB] pl-3">
+            <nav className="hidden md:flex items-center gap-1 ml-3 border-l border-white/[0.08] pl-3">
               {ADMIN_LINKS.map((item) => {
                 const isActive = currentRoute === item.href;
                 const cls = `whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-all duration-150 ${
                   isActive
-                    ? "bg-[#09090B] text-white"
-                    : "text-[#3F3F46] hover:text-[#09090B] hover:bg-[#FAFAFA]"
+                    ? "bg-[#7C3AED] text-white shadow-[0_0_12px_rgba(124,58,237,0.4)]"
+                    : "text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06]"
                 }`;
                 return onSelectAdminRoute ? (
                   <button
@@ -102,9 +102,13 @@ export function TopNav({
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-[#FAFAFA] px-2.5 py-1 text-xs font-medium text-[#09090B]">
-            <ShieldCheck className="h-3.5 w-3.5 text-[#3F3F46]" />
-            <span className="hidden sm:inline text-[#3F3F46]">{username} ·</span>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-[#0F1629]/75 px-2.5 py-1 text-xs font-medium text-[#F8FAFC] backdrop-blur-md">
+            <ShieldCheck
+              className={`h-3.5 w-3.5 ${
+                role === "CEO" ? "text-[#06B6D4]" : "text-[#8B5CF6]"
+              }`}
+            />
+            <span className="hidden sm:inline text-[#94A3B8]">{username} ·</span>
             <span>{roleLabel}</span>
           </span>
 
@@ -115,7 +119,7 @@ export function TopNav({
             className="btn-white inline-flex h-9 items-center gap-1.5 px-3 text-xs"
             title="Sign out"
           >
-            <LogOut className="h-3.5 w-3.5 text-[#3F3F46]" />
+            <LogOut className="h-3.5 w-3.5 text-[#94A3B8]" />
             <span className="hidden sm:inline">
               {loggingOut ? "Signing out..." : "Logout"}
             </span>
@@ -124,11 +128,13 @@ export function TopNav({
       </div>
 
       {role === "SUPER_ADMIN" && (
-        <nav className="grid grid-cols-4 md:hidden gap-1 border-t border-[#E5E7EB] px-3 py-1.5 bg-[#FAFAFA]">
+        <nav className="grid grid-cols-4 md:hidden gap-1 border-t border-white/[0.08] bg-[#070A12]/90 px-3 py-1.5 backdrop-blur-xl">
           {ADMIN_LINKS.map((item) => {
             const isActive = currentRoute === item.href;
             const cls = `truncate text-center rounded-md py-1.5 text-xs font-medium transition-all duration-150 ${
-              isActive ? "bg-[#09090B] text-white" : "text-[#3F3F46]"
+              isActive
+                ? "bg-[#7C3AED] text-white shadow-[0_0_10px_rgba(124,58,237,0.35)]"
+                : "text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.05]"
             }`;
             return onSelectAdminRoute ? (
               <button

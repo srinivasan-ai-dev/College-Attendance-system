@@ -124,12 +124,12 @@ export default function LoginPage() {
             <img
               src="/logo.jpg"
               alt="GatePass AU Logo"
-              className="mb-3 h-14 w-14 rounded-2xl border border-[#E5E7EB] object-cover shadow-sm"
+              className="mb-3 h-14 w-14 rounded-2xl border border-white/[0.12] bg-[#0F1629]/80 object-cover shadow-[0_8px_24px_rgba(0,0,0,0.45)]"
             />
-            <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
+            <h1 className="text-xl font-semibold tracking-tight text-[#F8FAFC]">
               GatePass AU
             </h1>
-            <p className="mt-1 text-xs text-[#3F3F46]">
+            <p className="mt-1 text-xs text-[#94A3B8]">
               Smart QR Late Attendance
             </p>
           </div>
@@ -137,8 +137,8 @@ export default function LoginPage() {
           <div className="bw-card p-6">
             <form onSubmit={handleSubmit} className="space-y-4">
               {error && (
-                <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-medium text-red-700">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
+                <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 py-2.5 text-xs font-medium text-rose-200">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
                   <span>{error}</span>
                 </div>
               )}
@@ -147,7 +147,7 @@ export default function LoginPage() {
                 <div className="mb-1.5 flex items-center justify-between">
                   <label
                     htmlFor="tenantSlug"
-                    className="block text-xs font-medium text-[#09090B]"
+                    className="block text-xs font-medium text-[#CBD5E1]"
                   >
                     Campus Code
                   </label>
@@ -162,14 +162,14 @@ export default function LoginPage() {
                           // Ignore
                         }
                       }}
-                      className="text-xs font-medium text-[#3F3F46] hover:text-[#09090B]"
+                      className="text-xs font-medium text-[#94A3B8] transition-colors hover:text-[#F8FAFC]"
                     >
                       Clear
                     </button>
                   )}
                 </div>
                 <div className="relative">
-                  <Building2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#3F3F46]" />
+                  <Building2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
                   <input
                     id="tenantSlug"
                     type="text"
@@ -186,12 +186,12 @@ export default function LoginPage() {
               <div>
                 <label
                   htmlFor="username"
-                  className="mb-1.5 block text-xs font-medium text-[#09090B]"
+                  className="mb-1.5 block text-xs font-medium text-[#CBD5E1]"
                 >
                   Username
                 </label>
                 <div className="relative">
-                  <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#3F3F46]" />
+                  <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
                   <input
                     id="username"
                     type="text"
@@ -208,7 +208,7 @@ export default function LoginPage() {
               <div>
                 <label
                   htmlFor="password"
-                  className="mb-1.5 block text-xs font-medium text-[#09090B]"
+                  className="mb-1.5 block text-xs font-medium text-[#CBD5E1]"
                 >
                   Password
                 </label>
@@ -235,7 +235,7 @@ export default function LoginPage() {
             </form>
           </div>
 
-          <p className="mt-6 text-center text-xs text-[#3F3F46]">
+          <p className="mt-6 text-center text-xs text-[#94A3B8]">
             Authorized college personnel only.
           </p>
         </div>

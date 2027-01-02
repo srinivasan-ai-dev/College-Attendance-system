@@ -778,17 +778,28 @@ export function CeoPanelView({
     );
   });
 
+  const planBadgeClass = (plan: string) => {
+    switch (plan) {
+      case "ENTERPRISE":
+        return "border-[#8B5CF6]/35 bg-[#8B5CF6]/15 text-[#C4B5FD]";
+      case "STANDARD":
+        return "border-[#3B82F6]/35 bg-[#3B82F6]/15 text-[#93C5FD]";
+      default:
+        return "border-white/[0.12] bg-white/[0.06] text-[#CBD5E1]";
+    }
+  };
+
   return (
     <main className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#09090B]">
+          <h1 className="text-xl font-semibold tracking-tight text-[#F8FAFC]">
             Platform CEO Control Center
           </h1>
-          <p className="mt-0.5 text-xs text-[#3F3F46]">
+          <p className="mt-0.5 text-xs text-[#94A3B8]">
             Multi-tenant college onboarding, quotas, suspension controls &amp;
             platform audit · Signed in as{" "}
-            <span className="font-mono font-medium text-[#09090B]">
+            <span className="font-mono font-medium text-[#F8FAFC]">
               {currentUsername}
             </span>
           </p>
@@ -806,16 +817,16 @@ export function CeoPanelView({
 
       {banner && (
         <div
-          className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium ${
+          className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium backdrop-blur-md ${
             banner.type === "success"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-              : "border-red-200 bg-red-50 text-red-900"
+              ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+              : "border-rose-500/30 bg-rose-500/15 text-rose-300"
           }`}
         >
           {banner.type === "success" ? (
-            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
           ) : (
-            <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+            <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
           )}
           <span>{banner.text}</span>
         </div>
@@ -823,57 +834,57 @@ export function CeoPanelView({
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="bw-card p-4">
-          <div className="flex items-center justify-between text-xs text-[#3F3F46]">
+          <div className="flex items-center justify-between text-xs text-[#94A3B8]">
             <span>Colleges</span>
-            <Building2 className="h-4 w-4 text-[#3F3F46]" />
+            <Building2 className="h-4 w-4 text-[#8B5CF6]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#09090B]">
+          <p className="mt-2 font-mono text-2xl font-semibold text-[#F8FAFC]">
             {summary.activeTenants}
-            <span className="text-sm font-normal text-[#3F3F46]">
+            <span className="text-sm font-normal text-[#94A3B8]">
               {" "}
               / {summary.totalTenants}
             </span>
           </p>
-          <p className="mt-0.5 text-xs text-[#3F3F46]">Active workspaces</p>
+          <p className="mt-0.5 text-xs text-[#94A3B8]">Active workspaces</p>
         </div>
 
         <div className="bw-card p-4">
-          <div className="flex items-center justify-between text-xs text-[#3F3F46]">
+          <div className="flex items-center justify-between text-xs text-[#94A3B8]">
             <span>Total Students</span>
-            <GraduationCap className="h-4 w-4 text-[#3F3F46]" />
+            <GraduationCap className="h-4 w-4 text-[#3B82F6]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#09090B]">
+          <p className="mt-2 font-mono text-2xl font-semibold text-[#F8FAFC]">
             {summary.totalStudents.toLocaleString()}
           </p>
-          <p className="mt-0.5 text-xs text-[#3F3F46]">Across all tenants</p>
+          <p className="mt-0.5 text-xs text-[#94A3B8]">Across all tenants</p>
         </div>
 
         <div className="bw-card p-4">
-          <div className="flex items-center justify-between text-xs text-[#3F3F46]">
+          <div className="flex items-center justify-between text-xs text-[#94A3B8]">
             <span>Platform Users</span>
-            <Users className="h-4 w-4 text-[#3F3F46]" />
+            <Users className="h-4 w-4 text-[#06B6D4]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#09090B]">
+          <p className="mt-2 font-mono text-2xl font-semibold text-[#F8FAFC]">
             {summary.totalUsers}
           </p>
-          <p className="mt-0.5 text-xs text-[#3F3F46]">Admins, Staff &amp; Guards</p>
+          <p className="mt-0.5 text-xs text-[#94A3B8]">Admins, Staff &amp; Guards</p>
         </div>
 
         <div className="bw-card p-4">
-          <div className="flex items-center justify-between text-xs text-[#3F3F46]">
+          <div className="flex items-center justify-between text-xs text-[#94A3B8]">
             <span>Scans Today</span>
-            <Activity className="h-4 w-4 text-[#3F3F46]" />
+            <Activity className="h-4 w-4 text-[#10B981]" />
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-[#09090B]">
+          <p className="mt-2 font-mono text-2xl font-semibold text-[#F8FAFC]">
             {summary.todayScans}
           </p>
-          <p className="mt-0.5 text-xs text-[#3F3F46]">
+          <p className="mt-0.5 text-xs text-[#94A3B8]">
             {summary.totalScans.toLocaleString()} all-time
           </p>
         </div>
       </div>
 
-      <div className="bw-card inline-flex flex-wrap gap-1 p-1">
+      <div className="bw-card flex w-full flex-wrap gap-1 p-1 sm:inline-flex sm:w-auto">
         {[
           {
             id: "tenants" as const,
@@ -902,8 +913,8 @@ export function CeoPanelView({
             onClick={() => setActiveTab(id)}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-all ${
               activeTab === id
-                ? "bg-[#09090B] text-white"
-                : "text-[#3F3F46] hover:text-[#09090B]"
+                ? "bg-[#7C3AED] text-white shadow-[0_0_0_1px_rgba(139,92,246,0.45),0_4px_14px_rgba(124,58,237,0.35)]"
+                : "text-[#94A3B8] hover:bg-white/[0.05] hover:text-[#F8FAFC]"
             }`}
           >
             <Icon className="h-3.5 w-3.5" />
@@ -914,18 +925,18 @@ export function CeoPanelView({
 
       {activeTab === "tenants" && (
         <div className="bw-card overflow-hidden">
-          <div className="flex flex-col gap-3 border-b border-[#E5E7EB] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-3 border-b border-white/[0.08] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-[#09090B]">
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 Registered Colleges (Privacy-Isolated)
               </h2>
-              <p className="text-xs text-[#3F3F46]">
+              <p className="text-xs text-[#94A3B8]">
                 Aggregate counts &amp; lifecycle management only — student PII
                 stays isolated inside each campus
               </p>
             </div>
             <div className="relative w-full sm:w-64">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#3F3F46]" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" />
               <input
                 type="text"
                 value={search}
@@ -939,7 +950,7 @@ export function CeoPanelView({
           <div className="overflow-x-auto">
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                   <th className="px-4 py-3 font-medium">College &amp; Code</th>
                   <th className="px-4 py-3 font-medium">Plan &amp; Quotas</th>
                   <th className="px-4 py-3 font-medium">Activity</th>
@@ -947,12 +958,12 @@ export function CeoPanelView({
                   <th className="px-4 py-3 font-medium text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
+              <tbody className="divide-y divide-white/[0.07]">
                 {loading ? (
                   <tr>
                     <td
                       colSpan={5}
-                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                     >
                       Loading colleges...
                     </td>
@@ -961,7 +972,7 @@ export function CeoPanelView({
                   <tr>
                     <td
                       colSpan={5}
-                      className="px-4 py-10 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-10 text-center text-xs text-[#94A3B8]"
                     >
                       No colleges match your filter.
                     </td>
@@ -974,19 +985,19 @@ export function CeoPanelView({
                       ? "Expired"
                       : "Active";
                     return (
-                      <tr key={t.id} className="hover:bg-[#FAFAFA]">
+                      <tr key={t.id} className="hover:bg-white/[0.04]">
                         <td className="px-4 py-3">
-                          <div className="font-semibold text-[#09090B]">
+                          <div className="font-semibold text-[#F8FAFC]">
                             {t.name}
                           </div>
                           <div className="mt-1 flex items-center gap-2">
-                            <code className="rounded border border-[#E5E7EB] bg-[#FAFAFA] px-1.5 py-0.5 font-mono text-xs text-[#09090B]">
+                            <code className="rounded border border-white/[0.1] bg-white/[0.05] px-1.5 py-0.5 font-mono text-xs text-[#CBD5E1]">
                               {t.slug}
                             </code>
                             <button
                               type="button"
                               onClick={() => void handleCopyLoginUrl(t.slug)}
-                              className="inline-flex items-center gap-1 text-xs text-[#3F3F46] hover:text-[#09090B]"
+                              className="inline-flex items-center gap-1 text-xs text-[#94A3B8] transition-colors hover:text-[#F8FAFC]"
                               title="Copy college login URL"
                             >
                               <Copy className="h-3 w-3" />
@@ -996,25 +1007,29 @@ export function CeoPanelView({
                         </td>
 
                         <td className="px-4 py-3">
-                          <span className="rounded-md border border-[#E5E7EB] bg-[#FAFAFA] px-2 py-0.5 font-mono text-xs font-medium text-[#09090B]">
+                          <span
+                            className={`rounded-md border px-2 py-0.5 font-mono text-xs font-medium ${planBadgeClass(
+                              t.plan
+                            )}`}
+                          >
                             {t.plan}
                           </span>
-                          <div className="mt-1 font-mono text-xs text-[#3F3F46]">
+                          <div className="mt-1 font-mono text-xs text-[#94A3B8]">
                             {t.counts.students.toLocaleString()} /{" "}
                             {t.maxStudents.toLocaleString()} students
                           </div>
-                          <div className="font-mono text-xs text-[#3F3F46]">
+                          <div className="font-mono text-xs text-[#94A3B8]">
                             {t.counts.users} / {t.maxUsers} users
                           </div>
                         </td>
 
-                        <td className="px-4 py-3 font-mono text-xs text-[#09090B]">
+                        <td className="px-4 py-3 font-mono text-xs text-[#F8FAFC]">
                           <div>{t.counts.todayEntries} today</div>
-                          <div className="text-[#3F3F46]">
+                          <div className="text-[#94A3B8]">
                             {t.counts.totalEntries} total scans
                           </div>
                           {t.expiresAt && (
-                            <div className="text-[#3F3F46]">
+                            <div className="text-[#94A3B8]">
                               Exp: {t.expiresAt.slice(0, 10)}
                             </div>
                           )}
@@ -1024,8 +1039,8 @@ export function CeoPanelView({
                           <span
                             className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
                               statusLabel === "Active"
-                                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                                : "border-red-200 bg-red-50 text-red-800"
+                                ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                                : "border-rose-500/30 bg-rose-500/15 text-rose-300"
                             }`}
                           >
                             {statusLabel}
@@ -1057,8 +1072,8 @@ export function CeoPanelView({
                               onClick={() => requestToggleActive(t)}
                               className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
                                 t.isActive
-                                  ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
-                                  : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                                  ? "border-amber-500/30 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                                  : "border-emerald-500/30 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
                               }`}
                               title={t.isActive ? "Suspend college" : "Activate college"}
                             >
@@ -1074,7 +1089,7 @@ export function CeoPanelView({
                                 setDeletingTenant(t);
                                 setDeleteConfirmSlug("");
                               }}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-red-600 hover:bg-red-100"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/15 text-rose-400 transition-colors hover:bg-rose-500/25 hover:text-rose-300"
                               title="Delete college workspace"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1097,10 +1112,10 @@ export function CeoPanelView({
           className="bw-card max-w-2xl p-6 space-y-5"
         >
           <div>
-            <h2 className="text-sm font-semibold text-[#09090B]">
+            <h2 className="text-sm font-semibold text-[#F8FAFC]">
               Provision New College Workspace
             </h2>
-            <p className="mt-0.5 text-xs text-[#3F3F46]">
+            <p className="mt-0.5 text-xs text-[#94A3B8]">
               Creates an isolated tenant row, default AU department mappings,
               and its initial College Super Admin account
             </p>
@@ -1108,7 +1123,7 @@ export function CeoPanelView({
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 College Name *
               </label>
               <input
@@ -1126,7 +1141,7 @@ export function CeoPanelView({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 College Code / Slug *
               </label>
               <input
@@ -1141,14 +1156,14 @@ export function CeoPanelView({
                 className="bw-input h-10 w-full px-3 font-mono text-xs"
               />
               {newSlug && (
-                <p className="mt-1 font-mono text-xs text-[#3F3F46]">
+                <p className="mt-1 font-mono text-xs text-[#94A3B8]">
                   URL: /login?college={newSlug.trim().toLowerCase()}
                 </p>
               )}
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Subscription Plan
               </label>
               <select
@@ -1167,7 +1182,7 @@ export function CeoPanelView({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Default Morning Cutoff (IST)
               </label>
               <input
@@ -1180,7 +1195,7 @@ export function CeoPanelView({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Max Active Students Quota
               </label>
               <input
@@ -1194,7 +1209,7 @@ export function CeoPanelView({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Max Staff/Scanner Users Quota
               </label>
               <input
@@ -1208,7 +1223,7 @@ export function CeoPanelView({
             </div>
 
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Subscription Expiry Date (Optional)
               </label>
               <input
@@ -1220,13 +1235,13 @@ export function CeoPanelView({
             </div>
           </div>
 
-          <div className="border-t border-[#E5E7EB] pt-4 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#3F3F46]">
+          <div className="border-t border-white/[0.08] pt-4 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
               Initial College Super Admin Credentials
             </h3>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#09090B]">
+                <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                   Admin Username *
                 </label>
                 <input
@@ -1240,7 +1255,7 @@ export function CeoPanelView({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#09090B]">
+                <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                   Admin Password *
                 </label>
                 <PasswordInput
@@ -1262,15 +1277,15 @@ export function CeoPanelView({
 
       {activeTab === "audit" && (
         <div className="bw-card overflow-hidden">
-          <div className="border-b border-[#E5E7EB] px-4 py-3.5">
-            <h2 className="text-sm font-semibold text-[#09090B]">
+          <div className="border-b border-white/[0.08] px-4 py-3.5">
+            <h2 className="text-sm font-semibold text-[#F8FAFC]">
               Platform CEO Audit Log
             </h2>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-[13px]">
               <thead>
-                <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                   <th className="px-4 py-2.5 font-medium">Actor</th>
                   <th className="px-4 py-2.5 font-medium">Action</th>
                   <th className="px-4 py-2.5 font-medium">What Happened</th>
@@ -1279,30 +1294,32 @@ export function CeoPanelView({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
+              <tbody className="divide-y divide-white/[0.07]">
                 {auditLogs.length === 0 ? (
                   <tr>
                     <td
                       colSpan={4}
-                      className="px-4 py-8 text-center text-xs text-[#3F3F46]"
+                      className="px-4 py-8 text-center text-xs text-[#94A3B8]"
                     >
                       No platform audit events recorded yet.
                     </td>
                   </tr>
                 ) : (
                   auditLogs.map((log) => (
-                    <tr key={log.id} className="hover:bg-[#FAFAFA]">
-                      <td className="whitespace-nowrap px-4 py-2.5 font-mono font-medium text-[#09090B]">
+                    <tr key={log.id} className="hover:bg-white/[0.04]">
+                      <td className="whitespace-nowrap px-4 py-2.5 font-mono font-medium text-[#F8FAFC]">
                         {log.actorUsername}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[#3F3F46]">
-                        {log.action}
+                      <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[#94A3B8]">
+                        <span className="rounded border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[#CBD5E1]">
+                          {log.action}
+                        </span>
                       </td>
-                      <td className="px-4 py-2.5 text-[#09090B]">
+                      <td className="px-4 py-2.5 text-[#CBD5E1]">
                         {log.details?.summary ||
                           `${log.action} (${log.targetId || log.targetType})`}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-xs text-[#3F3F46]">
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-xs text-[#94A3B8]">
                         {formatISTDateTime(log.createdAt)}
                       </td>
                     </tr>
@@ -1321,16 +1338,16 @@ export function CeoPanelView({
             className="bw-card lg:col-span-5 p-5 space-y-4 self-start"
           >
             <div>
-              <h2 className="text-sm font-semibold text-[#09090B]">
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 Change CEO Password
               </h2>
-              <p className="mt-0.5 text-xs text-[#3F3F46]">
+              <p className="mt-0.5 text-xs text-[#94A3B8]">
                 Updating your password automatically revokes all other active CEO device keys.
               </p>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Current Password
               </label>
               <PasswordInput
@@ -1343,7 +1360,7 @@ export function CeoPanelView({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 New Password (8–72 chars)
               </label>
               <PasswordInput
@@ -1357,7 +1374,7 @@ export function CeoPanelView({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#09090B]">
+              <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                 Confirm New Password
               </label>
               <PasswordInput
@@ -1376,30 +1393,30 @@ export function CeoPanelView({
           </form>
 
           <div className="bw-card lg:col-span-7 overflow-hidden">
-            <div className="border-b border-[#E5E7EB] px-4 py-3.5">
-              <h2 className="text-sm font-semibold text-[#09090B]">
+            <div className="border-b border-white/[0.08] px-4 py-3.5">
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">
                 Active CEO Device Sessions ({ceoSessions.length})
               </h2>
-              <p className="text-xs text-[#3F3F46]">
+              <p className="text-xs text-[#94A3B8]">
                 Inspect and revoke active CEO keys across browsers and devices
               </p>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-[#E5E7EB] bg-[#FAFAFA] text-[#3F3F46]">
+                  <tr className="border-b border-white/[0.08] bg-[#0A0F1E]/90 text-[#94A3B8]">
                     <th className="px-4 py-3 font-medium">Device</th>
                     <th className="px-4 py-3 font-medium">IP Address</th>
                     <th className="px-4 py-3 font-medium">Last Active (IST)</th>
                     <th className="px-4 py-3 font-medium text-right">Key</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5E7EB]">
+                <tbody className="divide-y divide-white/[0.07]">
                   {ceoSessions.length === 0 ? (
                     <tr>
                       <td
                         colSpan={4}
-                        className="px-4 py-8 text-center text-xs text-[#3F3F46]"
+                        className="px-4 py-8 text-center text-xs text-[#94A3B8]"
                       >
                         No active CEO sessions found.
                       </td>
@@ -1408,38 +1425,38 @@ export function CeoPanelView({
                     ceoSessions.map((s) => {
                       const isMobile = /Android|iPhone|iPad/i.test(s.deviceName);
                       return (
-                        <tr key={s.id} className="hover:bg-[#FAFAFA]">
+                        <tr key={s.id} className="hover:bg-white/[0.04]">
                           <td className="px-4 py-3">
-                            <div className="flex items-center gap-2 font-medium text-[#09090B]">
+                            <div className="flex items-center gap-2 font-medium text-[#F8FAFC]">
                               {isMobile ? (
-                                <Smartphone className="h-4 w-4 text-[#3F3F46] shrink-0" />
+                                <Smartphone className="h-4 w-4 text-[#06B6D4] shrink-0" />
                               ) : (
-                                <Laptop className="h-4 w-4 text-[#3F3F46] shrink-0" />
+                                <Laptop className="h-4 w-4 text-[#3B82F6] shrink-0" />
                               )}
                               <span>{s.deviceName}</span>
                               {s.isCurrent && (
-                                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                                   This Device
                                 </span>
                               )}
                             </div>
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#CBD5E1]">
                             {s.ipAddress}
                           </td>
-                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#3F3F46]">
+                          <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-[#94A3B8]">
                             {formatISTDateTime(s.lastSeenAt)}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 text-right">
                             {s.isCurrent ? (
-                              <span className="text-xs font-medium text-[#3F3F46]">
+                              <span className="text-xs font-medium text-emerald-400">
                                 Active
                               </span>
                             ) : (
                               <button
                                 type="button"
                                 onClick={() => requestRevokeCeoSession(s)}
-                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-medium text-red-700 hover:bg-red-100"
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/15 px-2.5 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
                               >
                                 <ShieldOff className="h-3.5 w-3.5" />
                                 <span>Revoke</span>
@@ -1459,7 +1476,7 @@ export function CeoPanelView({
 
       {editingTenant && !confirmState && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
           onClick={(e) => {
             if (e.target === e.currentTarget) setEditingTenant(null);
           }}
@@ -1467,28 +1484,28 @@ export function CeoPanelView({
           <div
             role="dialog"
             aria-modal="true"
-            className="bw-card w-full max-w-md p-6"
+            className="bw-card border-white/[0.14] w-full max-w-md p-6"
           >
             <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-base font-semibold text-[#09090B]">
+              <h3 className="text-base font-semibold text-[#F8FAFC]">
                 Edit {editingTenant.slug}
               </h3>
               <button
                 type="button"
                 onClick={() => setEditingTenant(null)}
-                className="rounded-md p-1 text-[#3F3F46] hover:bg-[#FAFAFA]"
+                className="rounded-md p-1 text-[#94A3B8] transition-colors hover:bg-white/[0.08] hover:text-[#F8FAFC]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             {modalError && (
-              <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+              <div className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-300">
                 {modalError}
               </div>
             )}
             <form onSubmit={requestSaveEditTenant} className="space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-medium">
+                <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                   College Name
                 </label>
                 <input
@@ -1501,7 +1518,9 @@ export function CeoPanelView({
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium">Plan</label>
+                  <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
+                    Plan
+                  </label>
                   <select
                     value={editPlan}
                     onChange={(e) => setEditPlan(e.target.value)}
@@ -1513,7 +1532,7 @@ export function CeoPanelView({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium">
+                  <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                     Cutoff (IST)
                   </label>
                   <input
@@ -1524,7 +1543,7 @@ export function CeoPanelView({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium">
+                  <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                     Max Students
                   </label>
                   <input
@@ -1536,7 +1555,7 @@ export function CeoPanelView({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium">
+                  <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                     Max Users
                   </label>
                   <input
@@ -1549,7 +1568,7 @@ export function CeoPanelView({
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium">
+                <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                   Subscription Expiry (blank = no expiry)
                 </label>
                 <input
@@ -1578,7 +1597,7 @@ export function CeoPanelView({
 
       {resetTenant && !confirmState && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
           onClick={(e) => {
             if (e.target === e.currentTarget) setResetTenant(null);
           }}
@@ -1586,37 +1605,37 @@ export function CeoPanelView({
           <div
             role="dialog"
             aria-modal="true"
-            className="bw-card w-full max-w-md p-6"
+            className="bw-card border-white/[0.14] w-full max-w-md p-6"
           >
             <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-base font-semibold text-[#09090B]">
+              <h3 className="text-base font-semibold text-[#F8FAFC]">
                 Support Reset · {resetTenant.slug}
               </h3>
               <button
                 type="button"
                 onClick={() => setResetTenant(null)}
-                className="rounded-md p-1 text-[#3F3F46] hover:bg-[#FAFAFA]"
+                className="rounded-md p-1 text-[#94A3B8] transition-colors hover:bg-white/[0.08] hover:text-[#F8FAFC]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             {modalError && (
-              <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+              <div className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-300">
                 {modalError}
               </div>
             )}
             {loadingAdmins ? (
-              <p className="py-4 text-xs text-[#3F3F46]">
+              <p className="py-4 text-xs text-[#94A3B8]">
                 Loading college admin &amp; dean accounts...
               </p>
             ) : tenantAdmins.length === 0 ? (
-              <p className="py-4 text-xs text-[#3F3F46]">
+              <p className="py-4 text-xs text-[#94A3B8]">
                 No Super Admin or Dean accounts found for this college.
               </p>
             ) : (
               <form onSubmit={requestResetAdminPassword} className="space-y-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium">
+                  <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                     Select Admin / Dean Account
                   </label>
                   <select
@@ -1632,7 +1651,7 @@ export function CeoPanelView({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium">
+                  <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                     New Password (min 6 chars)
                   </label>
                   <PasswordInput
@@ -1663,7 +1682,7 @@ export function CeoPanelView({
 
       {deletingTenant && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
           onClick={(e) => {
             if (!deletingBusy && e.target === e.currentTarget) {
               setDeletingTenant(null);
@@ -1673,38 +1692,38 @@ export function CeoPanelView({
           <div
             role="dialog"
             aria-modal="true"
-            className="bw-card border-red-200 w-full max-w-md p-6"
+            className="bw-card border-rose-500/30 w-full max-w-md p-6"
           >
             <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-base font-semibold text-red-700">
+              <h3 className="text-base font-semibold text-rose-400">
                 Delete College Permanently
               </h3>
               <button
                 type="button"
                 disabled={deletingBusy}
                 onClick={() => setDeletingTenant(null)}
-                className="rounded-md p-1 text-[#3F3F46] hover:bg-[#FAFAFA]"
+                className="rounded-md p-1 text-[#94A3B8] transition-colors hover:bg-white/[0.08] hover:text-[#F8FAFC]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <p className="text-xs leading-relaxed text-[#3F3F46]">
+            <p className="text-xs leading-relaxed text-[#94A3B8]">
               This will permanently wipe{" "}
-              <strong className="text-[#09090B]">{deletingTenant.name}</strong>{" "}
+              <strong className="text-[#F8FAFC]">{deletingTenant.name}</strong>{" "}
               along with all {deletingTenant.counts.students} students,{" "}
               {deletingTenant.counts.users} users, and{" "}
               {deletingTenant.counts.totalEntries} late entries.
             </p>
             {modalError && (
-              <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+              <div className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-300">
                 {modalError}
               </div>
             )}
             <form onSubmit={handleConfirmDeleteTenant} className="mt-4 space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#09090B]">
+                <label className="mb-1 block text-xs font-medium text-[#CBD5E1]">
                   Type{" "}
-                  <code className="font-mono font-semibold text-red-700">
+                  <code className="font-mono font-semibold text-rose-400">
                     {deletingTenant.slug}
                   </code>{" "}
                   to confirm:
@@ -1734,7 +1753,7 @@ export function CeoPanelView({
                     deleteConfirmSlug.trim().toLowerCase() !==
                       deletingTenant.slug.toLowerCase()
                   }
-                  className="inline-flex h-9 items-center rounded-lg bg-red-600 px-4 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                  className="inline-flex h-9 items-center rounded-lg bg-rose-600 px-4 text-xs font-medium text-white transition-colors hover:bg-rose-500 disabled:opacity-50"
                 >
                   {deletingBusy ? "Deleting..." : "Permanently Delete"}
                 </button>

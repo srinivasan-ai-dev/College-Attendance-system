@@ -71,7 +71,7 @@ export function ConfirmModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4"
       onClick={(e) => {
         if (!loading && e.target === e.currentTarget) {
           onCancel();
@@ -84,25 +84,25 @@ export function ConfirmModal({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
-        className="bw-card w-full max-w-sm p-5 space-y-4 shadow-lg"
+        className="bw-card w-full max-w-sm border-white/[0.14] p-5 space-y-4"
       >
         <div className="flex items-start gap-3">
           <div
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
               destructive
-                ? "border-red-200 bg-red-50 text-red-600"
-                : "border-[#E5E7EB] bg-[#FAFAFA] text-[#09090B]"
+                ? "border-rose-500/30 bg-rose-500/15 text-rose-400"
+                : "border-white/[0.12] bg-white/[0.06] text-[#8B5CF6]"
             }`}
           >
             <AlertTriangle className="h-4 w-4" />
           </div>
           <div>
-            <h3 id={titleId} className="text-sm font-semibold text-[#09090B]">
+            <h3 id={titleId} className="text-sm font-semibold text-[#F8FAFC]">
               {title}
             </h3>
             <p
               id={descriptionId}
-              className="mt-1 text-xs leading-relaxed text-[#3F3F46]"
+              className="mt-1 text-xs leading-relaxed text-[#CBD5E1]"
             >
               {description}
             </p>
@@ -127,7 +127,7 @@ export function ConfirmModal({
             disabled={loading}
             className={
               destructive
-                ? "h-9 rounded-lg bg-red-600 px-3.5 text-xs font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+                ? "h-9 rounded-lg bg-rose-600 px-3.5 text-xs font-medium text-white shadow-[0_0_0_1px_rgba(244,63,94,0.35),0_4px_14px_rgba(225,29,72,0.3)] transition-all duration-150 hover:bg-rose-500 active:scale-[0.99] disabled:opacity-50"
                 : "btn-black h-9 px-3.5 text-xs"
             }
           >
